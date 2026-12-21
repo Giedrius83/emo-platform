@@ -5,7 +5,7 @@ import { dropPhotos } from './media.js'
 
 export const LIMITS = { memories: 200, tasks: 200, timers: 50 }
 
-export const DEFAULT_SETTINGS = { model: 'free', language: '', speak: 'voice', alwaysListen: false }
+export const DEFAULT_SETTINGS = { model: '', language: '', speak: 'voice', theme: 'auto', alwaysListen: false }
 
 export const emptyState = () => ({ memories: [], tasks: [], timers: [], settings: { ...DEFAULT_SETTINGS } })
 

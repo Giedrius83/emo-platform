@@ -27,6 +27,7 @@ export async function writeJson(name, value) {
 
 export async function loadConfig() {
   const saved = await readJson('config.json', {})
+  const { gatewayKey, ...kept } = saved
   const config = {
     // Opens Jarvis from a new device. Treat it like a password.
     key: randomBytes(24).toString('base64url'),
@@ -38,7 +39,9 @@ export async function loadConfig() {
     askFirst: true,
     // More assistants: { "name": { "command": "...", "args": [] } }. The prompt arrives on stdin.
     agents: {},
-    ...saved,
+    // How much text a local model keeps in mind. More needs more memory.
+    ollamaContext: 16_384,
+    ...kept,
   }
   await writeJson('config.json', config)
   return config

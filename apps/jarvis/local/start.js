@@ -1,41 +1,59 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
-import { loadConfig, writeJson } from './config.js'
+import { turnOff, turnOn } from './autostart.js'
+import { loadConfig } from './config.js'
+import { openOnPc } from './run.js'
 import { createAgentServer } from './server.js'
 
-const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SCRIPT = fileURLToPath(import.meta.url)
+const APP = path.join(path.dirname(SCRIPT), '..')
+const flags = new Set(process.argv.slice(2))
+
+if (flags.has('--autostart') || flags.has('--no-autostart')) {
+  if (process.platform !== 'win32') {
+    console.error('Starting with the computer is only set up for Windows so far.')
+    process.exit(1)
+  }
+  if (flags.has('--autostart')) console.log(`Jarvis will start when you sign in to Windows.\n${await turnOn({ script: SCRIPT })}`)
+  else {
+    await turnOff()
+    console.log('Jarvis will no longer start with Windows.')
+  }
+  process.exit(0)
+}
+
 const config = await loadConfig()
 
-if (!process.env.AI_GATEWAY_API_KEY && !config.gatewayKey && process.stdin.isTTY) {
-  console.log('\nJarvis thinks through Vercel AI Gateway. Create a key in your Vercel dashboard: AI Gateway > API keys.')
-  const ask = createInterface({ input: process.stdin, output: process.stdout })
-  config.gatewayKey = (await ask.question('Paste the key here: ')).trim()
-  ask.close()
-  if (config.gatewayKey) await writeJson('config.json', config)
-}
-process.env.AI_GATEWAY_API_KEY ||= config.gatewayKey ?? ''
-if (!process.env.AI_GATEWAY_API_KEY) console.warn('\nNo AI Gateway key yet, so Jarvis cannot answer. Start again to add one.')
-
-if (!existsSync(path.join(APP, 'dist', 'index.html')))
+// Build the page the first time, and again after an update.
+const changed = (file) => statSync(path.join(APP, file), { throwIfNoEntry: false })?.mtimeMs ?? 0
+const sources = ['index.html', 'package.json', ...readdirSync(path.join(APP, 'src'), { recursive: true }).map((f) => path.join('src', f))]
+if (Math.max(...sources.map(changed)) > changed('dist/index.html'))
   execFileSync(process.execPath, [path.join(APP, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], { cwd: APP, stdio: 'inherit' })
 
+const link = `http://localhost:${config.port}/?key=${config.key}`
+const show = () => !flags.has('--quiet') && openOnPc(link)
+
 const server = await createAgentServer(config)
-server.on('error', (error) => {
-  console.error(error.code === 'EADDRINUSE' ? `Jarvis is already running on port ${config.port}.` : error)
-  process.exit(1)
+server.on('error', async (error) => {
+  if (error.code !== 'EADDRINUSE') console.error(error)
+  else {
+    console.log(`Something is already using port ${config.port}, most likely Jarvis itself. Opening it.`)
+    await show()
+  }
+  process.exit(error.code === 'EADDRINUSE' ? 0 : 1)
 })
 // Only this PC can connect. A private network such as Tailscale brings in the phone.
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`
-Jarvis is running.
+Jarvis is running. Leave this window open; you can minimise it.
 
-  On this PC:     http://localhost:${config.port}/?key=${config.key}
+  On this PC:     ${link}
   On your phone:  install Tailscale on both, run "tailscale serve --bg ${config.port}" here,
                   then open the https address it shows with  /?key=${config.key}  at the end.
 
 Keep that key private: it gives access to your files.
 `)
+  show()
 })

@@ -1,9 +1,9 @@
 {
-  "name": "@emo/jarvis",
+  "name": "jarvis",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Voice-first personal assistant that runs in any browser, deployed on Vercel.",
+  "description": "A personal agent you talk to, with local and cloud models of your choice.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -11,9 +11,16 @@
     "agent": "node local/start.js"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/google": "^4.0.148",
+    "@ai-sdk/openai": "^4.0.143",
+    "@ai-sdk/openai-compatible": "^3.0.111",
     "@ai-sdk/react": "^4.0.213",
-    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/newsreader": "^5.3.1",
     "ai": "^7.1.17",
+    "lucide-react": "^1.94.0",
+    "ollama-ai-provider-v2": "^4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

@@ -5,14 +5,20 @@ import {
   lastAssistantMessageIsCompleteWithToolCalls,
 } from 'ai'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Menu, SquarePen } from 'lucide-react'
+import Composer from './components/Composer.jsx'
 import Conversation from './components/Conversation.jsx'
-import Panel from './components/Panel.jsx'
-import Voice from './components/Voice.jsx'
+import Ink from './components/Ink.jsx'
+import ModelPicker from './components/ModelPicker.jsx'
+import Settings from './components/Settings.jsx'
+import Sidebar from './components/Sidebar.jsx'
 import { attach, dropPhotos } from './lib/media.js'
+import { useModels } from './lib/models.js'
 import { PcLink } from './lib/pc.js'
 import { isStop, Listener, nextSentences, parseAddress, pickLanguage, Speaker } from './lib/speech.js'
 import {
   clientTools,
+  formatLeft,
   loadChat,
   loadState,
   saveChat,
@@ -30,7 +36,18 @@ const MIC_ERRORS = {
   'service-not-allowed': 'This browser does not allow speech recognition here. You can still type.',
   'audio-capture': 'No microphone was found.',
   network: 'Speech recognition needs an internet connection.',
-  'language-not-supported': 'This browser cannot recognise that language. Pick another in Settings.',
+  'language-not-supported': 'This browser cannot recognise that language. Choose another in Settings.',
+}
+
+const STARTERS = {
+  pc: ['What is taking up space on my PC?', 'Find the invoice I downloaded last week', 'Write a packing list and save it in my Documents', 'Give me my briefing'],
+  web: ['What is in the news today?', 'Set a 10 minute timer for pasta', 'Remember that I prefer short answers', 'Give me my briefing'],
+}
+
+function greeting(hour) {
+  if (hour < 5) return 'Still up?'
+  if (hour < 12) return 'Good morning.'
+  return hour < 18 ? 'Good afternoon.' : 'Good evening.'
 }
 
 const messageText = (m) =>
@@ -73,18 +90,25 @@ export default function App() {
 
   const language = state.settings.language || pickLanguage(navigator.language)
   const [now, setNow] = useState(Date.now)
-  const [input, setInput] = useState('')
   const [interim, setInterim] = useState('')
   const [listening, setListening] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState('')
   const [rung, setRung] = useState([])
-  const [panelOpen, setPanelOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [talking, setTalking] = useState(false)
   const [attachments, setAttachments] = useState([])
   const [attaching, setAttaching] = useState(false)
   const [pc, setPc] = useState(null)
-  const fileInput = useRef(null)
+  const { lists, model, loading: modelsLoading, load: loadModels } = useModels(state.settings.model)
+  const modelRef = useRef(null)
+  modelRef.current = model
+
+  const { theme } = state.settings
+  useEffect(() => {
+    document.documentElement.style.colorScheme = theme === 'auto' ? 'light dark' : theme
+  }, [theme])
 
   // When the PC agent serves this page, memory lives there and every device shares it.
   useEffect(() => {
@@ -130,7 +154,7 @@ export default function App() {
           const { memories, tasks, timers, settings } = stateRef.current
           const lang = settings.language || pickLanguage(navigator.language)
           return {
-            model: settings.model,
+            model: modelRef.current?.id ?? '',
             context: {
               memories,
               tasks,
@@ -325,20 +349,22 @@ export default function App() {
   }, [language, speaker, update])
 
   const mood = speaking ? 'speaking' : busy ? 'thinking' : listening ? 'listening' : 'idle'
+  const active = talking || speaking || (alwaysListen && listening)
   const caption =
     notice ||
     interim ||
     {
-      speaking: 'Speaking. Tap to stop',
-      thinking: 'Thinking. Tap to stop',
-      listening: talking ? 'Listening. Just talk, and tap to end' : 'Say “Jarvis” anywhere in a sentence',
-      idle: Listener.supported ? 'Tap to talk' : 'Voice input needs Chrome, Edge or Safari. You can type below.',
+      speaking: 'Speaking',
+      thinking: 'Thinking',
+      listening: talking ? 'Listening. Just talk.' : 'Say “Jarvis” when you need me',
+      idle: talking ? 'Starting the microphone' : '',
     }[mood]
 
   const newChat = () => {
     interrupt()
     clearError()
     setMessages([])
+    setSidebarOpen(false)
   }
 
   const actions = {
@@ -351,137 +377,137 @@ export default function App() {
         setNotice(err.message)
       }
     },
-    setSettings: (patch) => update((s) => ({ ...s, settings: { ...s.settings, ...patch } })),
+    setSettings: (patch) => {
+      if (patch.alwaysListen) speaker.unlock()
+      setNotice('')
+      update((s) => ({ ...s, settings: { ...s.settings, ...patch } }))
+    },
   }
+
+  const empty = messages.length === 0
+  const composer = (
+    <Composer
+      picker={
+        <ModelPicker
+          lists={lists}
+          model={model}
+          loading={modelsLoading}
+          onRefresh={loadModels}
+          onChoose={(id) => actions.setSettings({ model: id })}
+        />
+      }
+      attachments={attachments}
+      attaching={attaching}
+      anyFile={Boolean(pc)}
+      busy={busy}
+      canTalk={Listener.supported && !talking}
+      onFiles={addFiles}
+      onDetach={(id) => setAttachments((all) => all.filter((x) => x.id !== id))}
+      onSend={(text) => {
+        speaker.unlock()
+        send(text)
+      }}
+      onStop={interrupt}
+      onTalk={talk}
+    />
+  )
+  const blind = attachments.some((a) => a.preview) && model && !model.images
 
   return (
     <div className="app">
-      <header className="presence">
-        <button
-          className="voice"
-          onClick={talk}
-          disabled={!Listener.supported && mood === 'idle'}
-          aria-label={speaking || busy ? 'Stop Jarvis' : talking ? 'End the conversation' : 'Talk to Jarvis'}
-        >
-          <Voice mood={mood} />
-        </button>
-        <p className="caption" role="status">
-          {caption}
-        </p>
-        <div className="controls">
-          {Listener.supported && (
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={alwaysListen}
-                onChange={(e) => {
-                  speaker.unlock()
-                  setNotice('')
-                  actions.setSettings({ alwaysListen: e.target.checked })
-                }}
-              />
-              Listen for my name
-            </label>
-          )}
-          <button onClick={newChat} disabled={messages.length === 0}>
-            New chat
-          </button>
-          <button
-            className="panel-toggle"
-            onClick={() => setPanelOpen((o) => !o)}
-            aria-expanded={panelOpen}
-            aria-controls="panel"
-          >
-            {panelOpen ? 'Close' : 'My things'}
-          </button>
-        </div>
-      </header>
+      <Sidebar
+        pc={pc}
+        state={state}
+        now={now}
+        actions={actions}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onNewChat={newChat}
+        onSettings={() => setSettingsOpen(true)}
+      />
+      {sidebarOpen && <div className="shade" onClick={() => setSidebarOpen(false)} />}
 
       <main
+        className={empty ? 'empty' : ''}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
           addFiles(e.dataTransfer.files)
         }}
       >
+        <header className="topbar only-small">
+          <button className="icon" onClick={() => setSidebarOpen(true)} aria-label="Open tasks, timers and memory" aria-expanded={sidebarOpen}>
+            <Menu size={22} />
+          </button>
+          <strong>{state.timers.length ? <span className="left">{formatLeft(state.timers[0].endsAt - now)}</span> : 'Jarvis'}</strong>
+          <button className="icon" onClick={newChat} aria-label="New chat">
+            <SquarePen size={20} />
+          </button>
+        </header>
+
         {rung.length > 0 && (
           <div className="rung" role="alert">
             <p>Time’s up: {rung.map((t) => t.label).join(', ')}</p>
-            <button onClick={() => setRung([])}>Dismiss</button>
+            <button className="plain" onClick={() => setRung([])}>
+              Dismiss
+            </button>
           </div>
         )}
-        <Conversation
-          messages={messages}
-          waiting={status === 'submitted'}
-          error={error && (error.message || 'Something went wrong.')}
-          onRetry={() => {
-            clearError()
-            regenerate()
-          }}
-          onStarter={send}
-          onAnswer={(id, approved) => addToolApprovalResponse({ id, approved })}
-        />
-        {(attachments.length > 0 || attaching) && (
-          <ul className="attachments" aria-label="Attached files">
-            {attachments.map((a) => (
-              <li key={a.id}>
-                {a.preview && <img src={a.preview} alt="" />}
-                <span>{a.name}</span>
-                <button
-                  className="remove"
-                  onClick={() => setAttachments((all) => all.filter((x) => x.id !== a.id))}
-                  aria-label={`Remove ${a.name}`}
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-            {attaching && <li>Preparing…</li>}
-          </ul>
+
+        {empty ? (
+          <div className="welcome">
+            <h1>{greeting(new Date(now).getHours())}</h1>
+            <Ink mood={mood} pulse={interim} />
+          </div>
+        ) : (
+          <Conversation
+            messages={messages}
+            waiting={status === 'submitted'}
+            talking={active}
+            error={error && (error.message || 'Something went wrong.')}
+            onRetry={() => {
+              clearError()
+              regenerate()
+            }}
+            onAnswer={(id, approved) => addToolApprovalResponse({ id, approved })}
+          />
         )}
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (attaching || (!input.trim() && !attachments.length)) return
-            speaker.unlock()
-            send(input)
-            setInput('')
-          }}
-        >
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            hidden
-            accept={pc ? undefined : 'image/*,video/*,text/*,.md,.csv,.json'}
-            onChange={(e) => {
-              addFiles(e.target.files)
-              e.target.value = ''
-            }}
-          />
-          <button type="button" onClick={() => fileInput.current.click()} aria-label="Add photos, videos or files">
-            Add
-          </button>
-          <input
-            value={input}
-            onPaste={(e) => {
-              if (!e.clipboardData.files.length) return
-              e.preventDefault()
-              addFiles(e.clipboardData.files)
-            }}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Message Jarvis"
-            aria-label="Message Jarvis"
-            maxLength={8000}
-          />
-          <button type="submit" className="primary" disabled={attaching || (!input.trim() && !attachments.length)}>
-            Send
-          </button>
-        </form>
+
+        <div className="dock">
+          {(active || notice) && (
+            <div className="presence">
+              {!empty && active && <Ink mood={mood} pulse={interim} />}
+              <p role="status">{caption}</p>
+              {(talking || speaking) && (
+                <button className="plain" onClick={speaking ? interrupt : talk}>
+                  {speaking ? 'Stop' : 'End'}
+                </button>
+              )}
+            </div>
+          )}
+          {blind && <p className="hint">{model.name} cannot see photos. Choose a model marked “Sees photos”.</p>}
+          {composer}
+          {empty && (
+            <ul className="starters">
+              {STARTERS[pc ? 'pc' : 'web'].map((s) => (
+                <li key={s}>
+                  <button onClick={() => send(s)}>{s}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </main>
 
-      <Panel pc={pc} state={state} now={now} language={language} actions={actions} open={panelOpen} />
+      <Settings
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={state.settings}
+        language={language}
+        pc={pc}
+        canListen={Listener.supported}
+        onChange={actions.setSettings}
+      />
     </div>
   )
 }

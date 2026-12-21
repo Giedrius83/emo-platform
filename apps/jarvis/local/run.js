@@ -5,24 +5,41 @@ import path from 'node:path'
 const WINDOWS = process.platform === 'win32'
 const LIMIT = 20_000
 
+function launch(command, args, { cwd, shell = false, env = {} }) {
+  // The user's keys for Jarvis itself are not for programs it starts.
+  const { AI_GATEWAY_API_KEY, OPENCODE_API_KEY, ...inherited } = process.env
+  const child = spawn(command, args, { cwd, shell, env: { ...inherited, ...env }, windowsHide: true, detached: !WINDOWS })
+  const kill = () => {
+    if (WINDOWS) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+    else
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+  }
+  return { child, kill }
+}
+
+/** Start a program that keeps running until `stop` is called. */
+export function start(command, args, options = {}) {
+  // Windows can only start .cmd files through its shell, which needs the path in quotes.
+  const { child, kill } = launch(WINDOWS ? `"${command}"` : command, args, { ...options, shell: WINDOWS })
+  let running = true
+  const ended = () => (running = false)
+  child.on('error', ended).on('exit', ended)
+  child.stdout.resume()
+  child.stderr.resume()
+  return { running: () => running, stop: () => running && kill() }
+}
+
 /** Run a program to its end and collect what it printed. The whole process tree dies on timeout. */
 export function run(command, args, { input = '', cwd, timeout = 120_000, shell = false, signal } = {}) {
   return new Promise((resolve) => {
     let output = ''
     let timedOut = false
     let settled = false
-    // The user's secret for Jarvis itself is not for programs it starts.
-    const { AI_GATEWAY_API_KEY, ...env } = process.env
-    const child = spawn(command, args, { cwd, shell, env, windowsHide: true, detached: !WINDOWS })
-    const kill = () => {
-      if (WINDOWS) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
-      else
-        try {
-          process.kill(-child.pid, 'SIGKILL')
-        } catch {
-          // Already gone.
-        }
-    }
+    const { child, kill } = launch(command, args, { cwd, shell })
     const timer = setTimeout(() => {
       timedOut = true
       kill()
@@ -52,17 +69,19 @@ export const runShell = (command, options) =>
     ? run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], options)
     : run('/bin/sh', ['-c', command], options)
 
-export async function isInstalled(command) {
-  const names = WINDOWS ? ['.cmd', '.exe', '.bat'].map((ext) => command + ext) : [command]
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter))
+/** Find a program on the PATH or in one of the extra folders. */
+export async function locate(command, extra = []) {
+  const names = WINDOWS ? ['.exe', '.cmd', '.bat'].map((ext) => command + ext) : [command]
+  for (const dir of [...(process.env.PATH ?? '').split(path.delimiter), ...extra])
     for (const name of names)
       try {
-        await access(path.join(dir, name), constants.X_OK)
-        return true
+        const file = path.join(dir, name)
+        await access(file, constants.X_OK)
+        return file
       } catch {
         // Not in this folder.
       }
-  return false
+  return null
 }
 
 // The prompt goes in on stdin and never on the command line, so nothing in it can run.
@@ -75,12 +94,16 @@ const KNOWN = {
 /** Assistants installed on this PC, using the user's own logins and subscriptions. */
 export async function findAgents(custom = {}) {
   const all = Object.entries({ ...KNOWN, ...custom })
-  const present = await Promise.all(all.map(([, a]) => isInstalled(a.command)))
+  const present = await Promise.all(all.map(([, a]) => locate(a.command)))
   return Object.fromEntries(all.filter((_, i) => present[i]))
 }
 
-export const askInstalled = (agent, prompt, options) =>
-  run(agent.command, agent.args ?? [], { input: prompt, timeout: 300_000, shell: WINDOWS, ...options })
+export async function askInstalled(agent, prompt, options) {
+  const settings = { input: prompt, timeout: 300_000, shell: WINDOWS, ...options }
+  const { output, exitCode, error } = await run(agent.command, agent.args ?? [], settings)
+  if (exitCode !== 0) throw new Error(error ?? `${agent.command} failed: ${output.slice(-1000)}`)
+  return output.trim()
+}
 
 export function openOnPc(target) {
   const [command, args] =

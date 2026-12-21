@@ -2,10 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { buildInstructions, createChatHandler, explainError, keepInlinePhotos, trimHistory } from '../server/chat.js'
+import { buildInstructions, createChatHandler, explainError, fitMessages, trimHistory } from '../server/chat.js'
+import { cloudEntry, namedAgents, openCloud, sortCloud, toPublic } from '../server/cloud.js'
+import { createHosted } from '../server/hosted.js'
+import { searchWeb } from '../server/search.js'
 import { getWeather } from '../server/weather.js'
 import { isStop, nextSentences, parseAddress, pickLanguage, toSpeakable } from '../src/lib/speech.js'
 import { dropPhotos } from '../src/lib/media.js'
+import { defaultModel } from '../src/lib/models.js'
 import { merge } from '../src/lib/pc.js'
 import { clientTools, emptyState, formatLeft, loadState, takeFinished } from '../src/lib/store.js'
 
@@ -113,7 +117,7 @@ function mock() {
 
 test('the endpoint streams a reply and passes the user data on', async () => {
   const model = mock()
-  const res = await createChatHandler({ model })(
+  const res = await createChatHandler({ pick: async () => ({ model }) })(
     post({ messages: [user], context: { ...context, memories: [{ id: 'a', text: 'Likes tea' }] } }),
   )
   assert.equal(res.status, 200)
@@ -122,7 +126,7 @@ test('the endpoint streams a reply and passes the user data on', async () => {
 })
 
 test('the endpoint rejects bad, oversized and cross-site requests', async () => {
-  const handler = createChatHandler({ model: mock() })
+  const handler = createChatHandler({ pick: async (id) => (id === '' ? { model: mock() } : null) })
   assert.equal((await handler(post({ messages: [] }))).status, 400)
   assert.equal((await handler(post({ messages: [user], context, model: 'other/expensive' }))).status, 400)
   assert.equal((await handler(post({ messages: ['x'.repeat(5_000_000)], context }))).status, 413)
@@ -131,9 +135,10 @@ test('the endpoint rejects bad, oversized and cross-site requests', async () => 
 })
 
 test('errors are explained without internals', () => {
-  assert.match(explainError({ statusCode: 402, message: 'x' }), /credits/)
-  const freeTier = 'Free tier users do not have access to this model. Buy AI Gateway Credit at ...'
-  assert.match(explainError({ statusCode: 403, message: freeTier }), /Switch to the free model/)
+  assert.match(explainError({ statusCode: 402, message: 'x' }), /credit/)
+  const noMoney = { statusCode: 401, message: 'Unauthorized', responseBody: '{"error":{"type":"CreditsError","message":"Insufficient balance"}}' }
+  assert.match(explainError(noMoney), /needs credit/)
+  assert.match(explainError({ statusCode: 401, message: 'Invalid API key' }), /Sign in to OpenCode/)
   assert.doesNotMatch(explainError(new Error('secret-host')), /secret-host/)
 })
 
@@ -152,6 +157,60 @@ test('changes from two devices are both kept', () => {
 test('only inline photos are accepted, and old ones are dropped', () => {
   const photo = { type: 'file', url: 'data:image/jpeg;base64,AAAA' }
   const msg = (...parts) => ({ role: 'user', parts })
-  assert.equal(keepInlinePhotos([msg(photo, { type: 'file', url: 'http://10.0.0.1/' })])[0].parts.length, 1)
+  assert.equal(fitMessages([msg(photo, { type: 'file', url: 'http://10.0.0.1/' })], 'x')[0].parts.length, 1)
   assert.deepEqual(dropPhotos([msg(photo), msg(photo), msg(photo)], 2).map((m) => m.parts.length), [0, 1, 1])
+})
+
+test('history is fitted to the model that answers now', () => {
+  const reply = (model) => ({ role: 'assistant', metadata: { model }, parts: [{ type: 'reasoning', text: 'hm' }, { type: 'text', text: 'Hi', providerMetadata: { openai: { itemId: 'm1' } } }] })
+  assert.deepEqual(fitMessages([reply('b')], 'a')[0].parts, [{ type: 'text', text: 'Hi' }])
+  assert.equal(fitMessages([reply('a')], 'a')[0].parts.length, 2)
+  const [blind] = fitMessages([{ role: 'user', parts: [{ type: 'file', url: 'data:image/png;base64,AA' }] }], 'a', false)
+  assert.match(blind.parts[0].text, /cannot see photos/)
+})
+
+const entry = (over) =>
+  cloudEntry({ provider: 'opencode', group: 'OpenCode', id: 'm', name: 'M', npm: '@ai-sdk/openai', url: 'https://x.test/v1', key: 'secret', tools: true, cost: { input: 1, output: 2 }, released: '2026-01-01', ...over })
+
+test('cloud models are filtered, sorted and shown without their key', () => {
+  assert.equal(entry({ key: undefined }), null)
+  assert.equal(entry({ tools: false }), null)
+  assert.equal(entry({ npm: 'something-else' }), null)
+  assert.equal(entry({ npm: '@ai-sdk/openai-compatible', url: 'http://localhost:11434/v1' }), null)
+  assert.equal(entry({ provider: 'groq', npm: '@ai-sdk/groq', url: '' }).access.url, 'https://api.groq.com/openai/v1')
+  assert.doesNotMatch(JSON.stringify(toPublic(entry())), /secret/)
+  const list = sortCloud([entry({ provider: 'abc', group: 'Abc' }), entry({ id: 'old' }), entry({ id: 'new', released: '2026-09-01' })])
+  assert.deepEqual(list.map((m) => m.id), ['cloud:opencode/new', 'cloud:opencode/old', 'cloud:abc/m'])
+  const agents = namedAgents([entry({ id: 'grok-4.5' }), entry({ id: 'grok-4.7', released: '2026-09-01' }), entry({ id: 'grok-build-0.1', released: '2026-10-01' })])
+  assert.equal(agents.grok.access.model, 'grok-4.7')
+  for (const npm of ['@ai-sdk/openai', '@ai-sdk/anthropic', '@ai-sdk/google', '@ai-sdk/openai-compatible'])
+    assert.equal(openCloud(entry({ npm })).modelId, 'm')
+})
+
+test('the first model is one on this PC that can use tools', () => {
+  const lists = (local, cloud) => ({ local: { models: local }, cloud: { models: cloud } })
+  const cloud = [{ id: 'cloud:free', free: true }, { id: 'vercel:free', free: true }]
+  assert.equal(defaultModel(lists([{ id: 'chat', tools: false }, { id: 'away', tools: true, remote: true }, { id: 'good', tools: true }], cloud)).id, 'good')
+  assert.equal(defaultModel(lists([{ id: 'chat', tools: false }], cloud.slice(0, 1))).id, 'chat')
+  assert.equal(defaultModel(lists([], cloud)).id, 'vercel:free')
+  assert.equal(defaultModel(lists([], cloud.slice(0, 1))), null)
+  assert.equal(defaultModel(lists([], [])), null)
+})
+
+test('the hosted copy offers OpenCode models only with a key', async () => {
+  const get = async () => Response.json({ opencode: { name: 'OpenCode', npm: '@ai-sdk/openai-compatible', api: 'https://x.test/v1', models: { a: { id: 'a', name: 'A', tool_call: true, modalities: { input: ['text'], output: ['text'] }, cost: { input: 0, output: 0 } } } } })
+  assert.deepEqual((await createHosted({ key: '', get }).list()).cloud.models.map((m) => m.id), ['vercel:free'])
+  const hosted = createHosted({ key: 'secret', get })
+  const list = await hosted.list()
+  assert.deepEqual(list.cloud.models.map((m) => m.id), ['cloud:opencode/a', 'vercel:free'])
+  assert.doesNotMatch(JSON.stringify(list), /secret/)
+  assert.ok((await hosted.pick('cloud:opencode/a')).model)
+  assert.equal(await hosted.pick('nope'), null)
+})
+
+test('web search reads both kinds of answer and survives failure', async () => {
+  const message = JSON.stringify({ result: { content: [{ type: 'text', text: 'Snow tomorrow' }] } })
+  for (const body of [message, `event: message\ndata: ${message}\n\n`])
+    assert.equal((await searchWeb('x', { fetch: async () => new Response(body) })).results, 'Snow tomorrow')
+  assert.ok((await searchWeb('x', { fetch: async () => new Response('no', { status: 500 }) })).error)
 })

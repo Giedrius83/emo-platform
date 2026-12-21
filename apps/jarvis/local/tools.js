@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { hostname, platform } from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
-import { askModel, REMOTE_AGENTS } from '../server/agents.js'
+import { askAgentTool } from '../server/agents.js'
 import { askInstalled, openOnPc, runShell } from './run.js'
 
 const PHOTO_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
@@ -18,8 +18,7 @@ const safely = (fn) => async (input, options) => {
   }
 }
 
-export function createLocalTools({ files, home, agents }) {
-  const names = [...new Set([...Object.keys(agents), ...Object.keys(REMOTE_AGENTS)])]
+export function createLocalTools({ files, home, agents = {}, cloud = {} }) {
   return {
     list_folder: tool({
       description: "List a folder on the user's PC.",
@@ -92,17 +91,10 @@ export function createLocalTools({ files, home, agents }) {
       }),
       execute: safely(({ command }, { abortSignal }) => runShell(command, { cwd: home, signal: abortSignal })),
     }),
-    ask_agent: tool({
-      description: `Ask another AI assistant and get its answer. ${
-        Object.keys(agents).join(', ') || 'None'
-      } on this PC can also look at local files when given a path. The others see only the prompt.`,
-      inputSchema: z.object({ agent: z.enum(names), prompt: z.string().max(20_000) }),
-      execute: safely(async ({ agent, prompt }, { abortSignal }) => {
-        if (!agents[agent]) return askModel(agent, prompt, abortSignal)
-        const { output, exitCode, error } = await askInstalled(agents[agent], prompt, { cwd: home, signal: abortSignal })
-        if (exitCode !== 0) return { agent, error: error ?? `${agent} failed: ${output.slice(-1000)}` }
-        return { agent, answer: output.trim() }
-      }),
+    ...askAgentTool({
+      cloud,
+      installed: agents,
+      askInstalled: (agent, prompt, signal) => askInstalled(agent, prompt, { cwd: home, signal }),
     }),
   }
 }

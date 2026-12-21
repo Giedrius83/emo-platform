@@ -8,8 +8,11 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createChatHandler } from '../server/chat.js'
-import { HOME, readJson, UPLOADS, writeJson } from './config.js'
+import { namedAgents, toPublic } from '../server/cloud.js'
+import { DATA_DIR, HOME, readJson, UPLOADS, writeJson } from './config.js'
 import { createFiles } from './files.js'
+import { createLocalModels } from './ollama.js'
+import { createCloudModels } from './opencode.js'
 import { findAgents } from './run.js'
 import { createLocalTools, localInstructions, NEEDS_OK } from './tools.js'
 
@@ -38,12 +41,17 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks)
 }
 
-export async function createAgentServer(config, { model } = {}) {
+export async function createAgentServer(config, { local, cloud } = {}) {
   const files = createFiles({ folders: config.folders, home: HOME })
   const agents = await findAgents(config.agents)
+  await mkdir(DATA_DIR, { recursive: true, mode: 0o700 })
+  local ??= createLocalModels({ context: config.ollamaContext })
+  cloud ??= createCloudModels({ cwd: DATA_DIR })
+  // This takes a few seconds, so it must not hold up the start.
+  cloud.refresh()
   const chat = createChatHandler({
-    model,
-    extraTools: createLocalTools({ files, home: HOME, agents }),
+    pick: (id) => (id.startsWith('local:') ? local.pick(id) : cloud.pick(id)),
+    extraTools: () => createLocalTools({ files, home: HOME, agents, cloud: namedAgents(cloud.list().models) }),
     approval: config.askFirst ? NEEDS_OK : undefined,
     approvalSecret: config.approvalSecret,
     instructions: localInstructions(HOME, UPLOADS),
@@ -58,6 +66,12 @@ export async function createAgentServer(config, { model } = {}) {
 
   const routes = {
     'GET /api/hello': (req, res) => json(res, 200, { pc: hostname(), agents: Object.keys(agents) }),
+
+    async 'GET /api/models'(req, res, url) {
+      const wanted = url.searchParams.has('refresh') ? cloud.refresh() : cloud.list()
+      const [here, away] = await Promise.all([local.list(), wanted])
+      json(res, 200, { local: here, cloud: { ...away, models: away.models.map(toPublic) } })
+    },
 
     'GET /api/memory': (req, res) => json(res, 200, memory),
     async 'PUT /api/memory'(req, res) {

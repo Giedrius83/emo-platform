@@ -1,79 +1,90 @@
 # Jarvis
 
-A personal agent you talk to. It runs in two ways from the same code:
+A personal agent you talk to, from your PC or your phone. It works with your files, runs
+commands when you allow it, and thinks with the model you choose:
 
-- **On your PC** (`npm run agent`): works with your files, runs commands and uses the AI
-  assistants installed there. Your phone connects to it.
-- **On Vercel**: chat, voice, photos, web search, tasks and timers from any browser, with
-  no access to your PC.
+- **On this PC**: any model you have in [Ollama](https://ollama.com).
+- **Cloud**: any model you are signed in to in [OpenCode](https://opencode.ai).
 
-The ideas come from [isair/jarvis](https://github.com/isair/jarvis), a local desktop
-app. Its licence is non-commercial, so no code or artwork was taken from it.
+## Start it on Windows
+
+1. Install [Node.js](https://nodejs.org) 22 or newer.
+2. Install Ollama and get a model: `ollama pull qwen3:8b`
+3. Install OpenCode and sign in: `npm install -g opencode-ai`, then `opencode auth login`
+4. Double-click **Start Jarvis**. The first start takes a minute, then Jarvis opens in your browser.
+
+You need Ollama or OpenCode, not both. Pick the model in the message box, at any time.
+
+To start Jarvis whenever you sign in to Windows, run this once in the Jarvis folder:
+
+```
+npm run agent -- --autostart
+```
+
+`--no-autostart` turns that off again. On Mac and Linux, use `npm ci` and `npm run agent`.
+
+### On your phone
+
+Install [Tailscale](https://tailscale.com) on the PC and the phone, then run
+`tailscale serve --bg 3141` on the PC. Open the https address it shows, with the `/?key=...`
+ending from your own link. Only your own devices can reach it.
+
+Jarvis answers only while the PC is on and awake.
 
 ## What it does
 
-- **Conversation.** Tap the rings and just talk; tap again to end. Or turn on "Listen for
-  my name" and say "Jarvis" anywhere in a sentence. Say "stop" to interrupt.
-- **Photos, videos and files.** Add, paste or drop them. Jarvis sees six stills from a
-  video, not its sound. On the PC the originals are saved in `~/Jarvis/Uploads`.
-- **Your PC.** Finds, reads and writes files, looks at photos, sends files to your phone,
-  opens things on the screen and runs commands.
-- **Other assistants.** Claude, Gemini and Codex through their command-line tools if they
-  are installed, with your own login. Otherwise Claude, Gemini and Grok through AI Gateway,
-  which needs paid credits.
-- **Memory, tasks and timers.** Shared between all devices when connected to the PC.
-- Weather (Open-Meteo) and web search (Perplexity through AI Gateway).
+- **Conversation.** Press the voice button and just talk. Or turn on "Answer to my name" in
+  Settings and say "Jarvis" anywhere in a sentence. Say "stop" to interrupt.
+- **Photos, videos and files.** Add, paste or drop them. The originals are saved in
+  `Jarvis\Uploads` in your user folder. Jarvis sees six stills from a video, not its sound.
+- **Your PC.** Finds, reads and writes files, looks at photos, sends files to your phone, opens
+  things on the screen and runs commands.
+- **Other assistants.** "Ask Grok what it thinks" works for Claude, Gemini, Grok and GPT through
+  OpenCode, and for the Claude, Gemini and Codex command-line tools if they are installed.
+- **Memory, tasks and timers**, shared between your devices.
+- **Weather** (Open-Meteo) and **web search** (Exa).
 
-## Run the agent on your PC
+## Choosing a model
 
-Needs [Node.js](https://nodejs.org) 22 or newer and an AI Gateway key from the Vercel
-dashboard (AI Gateway > API keys).
+- Models marked "Chat only, no tools" can talk but cannot do anything on your PC.
+- Photos need a model marked "Sees photos".
+- Small local models make more mistakes with tools than large ones.
+- Some free cloud models may learn from what you send, so Jarvis never picks one for you.
+- OpenCode logins with an API key work. Subscriptions you sign in to through a browser, such as
+  GitHub Copilot, do not.
 
-```bash
-npm ci
-npm run agent
-```
+## Safety
 
-It asks for the key once, then prints a private link. For the phone, install
-[Tailscale](https://tailscale.com) on both devices and run `tailscale serve --bg 3141` on
-the PC. That gives an https address only your own devices can open.
-
-Jarvis answers only while the PC is on and awake and the agent is running.
-
-### Safety
-
-- It listens on the PC itself only, and every device needs the key in the link.
-- Writing files, opening things and running commands wait for you to tap **Allow**. The
+- Jarvis listens on the PC itself only, and every device needs the key in the link.
+- Writing files, opening things and running commands wait for you to press **Allow**. The
   approvals are signed, so a changed command does not run.
-- Folders with keys, passwords and browser logins are blocked for the file tools. An
-  approved command is not limited this way, so read it before you allow it.
-- What Jarvis reads is sent to the AI model you picked.
-- Settings are in `~/.jarvis/config.json`: `folders` limits what it can reach, `agents`
-  adds more command-line assistants, and `"askFirst": false` turns the questions off.
-  Leave that on unless you accept that a trick hidden in a web page or file could then
-  run commands on your PC.
+- Folders with keys, passwords and browser logins are blocked for the file tools. A command you
+  allow is not limited this way, so read it first.
+- Local models keep what you say on the PC. Cloud models and web searches send it out.
+- Your OpenCode keys are read when Jarvis starts, kept in memory and never sent to the browser.
+- Settings are in `.jarvis\config.json` in your user folder: `folders` limits what Jarvis can
+  reach, `agents` adds command-line assistants, `ollamaContext` sets how much a local model keeps
+  in mind, and `"askFirst": false` turns the questions off. Leave that on unless you accept that a
+  trick hidden in a web page or file could then run commands on your PC.
+
+## The copy on Vercel
+
+The same app runs on Vercel for quick use from any browser, without your files or local models.
+It has one free model. Add `OPENCODE_API_KEY` to the project to use OpenCode's models there too.
+
+Keep Vercel Authentication on "All Deployments". The app has no login of its own there, and
+anyone who reached it could use up your credit.
 
 ## Develop
 
-```bash
+```
 npm install
-JARVIS_MOCK=1 npm run dev          # canned replies, no key
-AI_GATEWAY_API_KEY=... npm run dev # real models
+JARVIS_MOCK=1 npm run dev
 npm test
 ```
 
-## Deploy
+Voice input needs Chrome, Edge or Safari, which may send audio to Google, Microsoft or Apple.
+Timers ring only while the page is open.
 
-The Vercel project uses `apps/jarvis` as its root directory. No keys are needed there:
-the function signs in to AI Gateway with the project's own identity. The default
-model runs on AI Gateway's free tier; the Claude models in Settings need paid credits.
-
-**Keep Vercel Authentication on "All Deployments".** The app has no login of its own,
-and Vercel's default setting leaves the project's public production address open.
-Anyone who reached it could use up the AI allowance.
-
-## Limits
-
-- Voice input needs Chrome, Edge or Safari. Those may send audio to Google or Apple.
-- Timers only ring while the page is open. Missed ones show on the next visit.
-- On Vercel, memory and tasks live in one browser. Chat history always stays on its device.
+The idea comes from [isair/jarvis](https://github.com/isair/jarvis). Its licence is
+non-commercial, so no code or artwork was taken from it.
