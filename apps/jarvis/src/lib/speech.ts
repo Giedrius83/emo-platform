@@ -1,4 +1,4 @@
-export const LANGUAGES = [
+export const LANGUAGES: [string, string][] = [
   ['en-GB', 'English (UK)'],
   ['en-US', 'English (US)'],
   ['nb-NO', 'Norsk'],
@@ -29,7 +29,7 @@ const EDGE = /^[\s,.!?;:–-]+|[\s,;:–-]+$/gu
  * Find the name anywhere in a sentence, so "what do you think, Jarvis?" works
  * as well as "Jarvis, what do you think?".
  */
-export function parseAddress(transcript) {
+export function parseAddress(transcript: string) {
   const match = NAME.exec(transcript)
   if (!match) return { addressed: false, command: transcript.trim() }
   const rest = `${transcript.slice(0, match.index).trimEnd()} ${transcript.slice(match.index + match[0].length)}`
@@ -40,12 +40,12 @@ export function parseAddress(transcript) {
 const STOP = /^(?:stop|stopp|stop it|be quiet|quiet|cancel|stille|vær stille|avbryt|stok|sustok|gana|tyliai|tyst|halt|ruhe|cicho|arrête|para)$/iu
 
 /** Only short utterances count, so Jarvis's own voice in the mic does not cut it off. */
-export function isStop(transcript) {
+export function isStop(transcript: string) {
   return STOP.test(parseAddress(transcript).command.replace(/[.!?,]/g, '').trim())
 }
 
 /** Drop markdown so it is not read out. */
-export function toSpeakable(text) {
+export function toSpeakable(text: string) {
   return text
     .replace(/```[\s\S]*?(```|$)/g, ' ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -57,7 +57,7 @@ export function toSpeakable(text) {
 }
 
 /** Complete sentences in `text` from `from`, so speech can start before the reply ends. */
-export function nextSentences(text, from, final) {
+export function nextSentences(text: string, from: number, final: boolean) {
   const rest = text.slice(from)
   if (final) return { chunk: rest, next: text.length }
   let end = 0
@@ -69,7 +69,13 @@ export function nextSentences(text, from, final) {
 }
 
 export class Speaker {
-  constructor(onChange) {
+  onChange: (active: boolean, finished?: boolean) => void
+  supported: boolean
+  pending: number
+  run: number
+  unlocked = false
+
+  constructor(onChange: Speaker['onChange']) {
     this.onChange = onChange
     this.supported = typeof window !== 'undefined' && 'speechSynthesis' in window
     this.pending = 0
@@ -83,7 +89,7 @@ export class Speaker {
     speechSynthesis.speak(new SpeechSynthesisUtterance(''))
   }
 
-  say(text, language) {
+  say(text: string, language: string) {
     const clean = toSpeakable(text)
     if (!this.supported || !clean) return
     const utterance = new SpeechSynthesisUtterance(clean)
@@ -116,54 +122,66 @@ export class Speaker {
   }
 }
 
-const Recognition =
-  typeof window === 'undefined' ? undefined : (window.SpeechRecognition ?? window.webkitSpeechRecognition)
+// TypeScript does not know this browser feature yet.
+const Recognition: any =
+  typeof window === 'undefined' ? undefined : ((window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition)
+
+interface Hears {
+  onInterim: (text: string) => void
+  onFinal: (text: string) => void
+  onError: (code: string) => void
+  onActive: (active: boolean) => void
+}
 
 /** Keeps the browser's recogniser running; browsers end it by themselves after a pause. */
 export class Listener {
   static supported = Boolean(Recognition)
 
-  constructor({ onInterim, onFinal, onError, onActive }) {
-    Object.assign(this, { onInterim, onFinal, onError, onActive })
-    this.wanted = false
+  to: Hears
+  wanted = false
+  rec: any = null
+  timer?: ReturnType<typeof setTimeout>
+
+  constructor(to: Hears) {
+    this.to = to
   }
 
-  start(language, { continuous }) {
+  start(language: string) {
     this.stop()
     this.wanted = true
     const rec = new Recognition()
     this.rec = rec
     rec.lang = language
-    rec.continuous = continuous
+    rec.continuous = true
     rec.interimResults = true
-    rec.onstart = () => this.onActive(true)
-    rec.onresult = (event) => {
+    rec.onstart = () => this.to.onActive(true)
+    rec.onresult = (event: any) => {
       let interim = ''
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i]
-        if (result.isFinal) this.onFinal(result[0].transcript.trim())
+        if (result.isFinal) this.to.onFinal(result[0].transcript.trim())
         else interim += result[0].transcript
       }
-      this.onInterim(interim.trim())
+      this.to.onInterim(interim.trim())
     }
-    rec.onerror = (event) => {
+    rec.onerror = (event: any) => {
       if (event.error === 'no-speech' || event.error === 'aborted') return
       this.wanted = false
-      this.onError(event.error)
+      this.to.onError(event.error)
     }
     rec.onend = () => {
       if (this.rec !== rec) return
-      if (this.wanted && continuous) {
+      if (this.wanted) {
         this.timer = setTimeout(() => {
           try {
             rec.start()
           } catch {
-            this.onActive(false)
+            this.to.onActive(false)
           }
         }, 300)
         return
       }
-      this.onActive(false)
+      this.to.onActive(false)
     }
     rec.start()
   }
@@ -174,6 +192,6 @@ export class Listener {
     const rec = this.rec
     this.rec = null
     rec?.abort()
-    this.onActive(false)
+    this.to.onActive(false)
   }
 }

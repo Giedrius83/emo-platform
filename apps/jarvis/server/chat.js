@@ -5,8 +5,10 @@ import {
   streamText,
   tool,
   toUIMessageStream,
+  wrapLanguageModel,
 } from 'ai'
 import { z } from 'zod'
+import { findSecrets, holdsPrivate, redact, redactor, withhold } from './guard.js'
 import { searchWeb } from './search.js'
 import { getWeather } from './weather.js'
 
@@ -32,6 +34,8 @@ const contextSchema = z.object({
 const bodySchema = z.object({
   messages: z.array(z.any()).min(1).max(1000),
   model: z.string().max(200).default(''),
+  // 'raw' means the user saw what is private in this message and chose to send it anyway.
+  clearance: z.enum(['redact', 'raw']).default('redact'),
   context: contextSchema,
 })
 
@@ -106,7 +110,7 @@ export const tools = {
   web_search: tool({
     description: 'Search the web. Use it for news, prices and anything that may have changed recently.',
     inputSchema: z.object({ query: z.string().max(400) }),
-    execute: ({ query }, { abortSignal }) => searchWeb(query, { abortSignal }),
+    execute: ({ query }, { abortSignal }) => searchWeb(redact(query), { abortSignal }),
   }),
   remember: tool({
     description: 'Save one lasting fact or preference about the user.',
@@ -140,6 +144,16 @@ export const tools = {
   }),
 }
 
+const ONLINE = ['weather', 'web_search', 'ask_agent']
+
+const handover = {
+  hand_to_cloud: tool({
+    description:
+      'Offer to pass this request to a stronger cloud model. Use it only when you are not confident you can do the work well. The user decides.',
+    inputSchema: z.object({ reason: z.string().max(200).describe('Why, in one short sentence for the user') }),
+  }),
+}
+
 /** Say what went wrong in words the user can act on, without leaking internals. */
 export function explainError(error) {
   console.error('[jarvis]', error)
@@ -159,12 +173,14 @@ export function explainError(error) {
 const fail = (status, message) => new Response(message, { status })
 
 /**
- * `pick(id)` returns the chosen model as { model, tools, images, options, extraTools }, or null if it is unknown.
- * The PC agent passes its own tools. `approval` lists the tools that wait for the user's OK, and
- * `approvalSecret` signs those requests so they cannot be forged.
+ * `pick(id)` returns the chosen model as { model, tools, images, cloud, context, options, extraTools }, or null if it is unknown.
+ * The PC agent passes its own tools and `approval`, the tools that wait for the user's OK. Both are given `run`, which says
+ * where this turn is answered: { cloud, private }. `approvalSecret` signs those requests so they cannot be forged.
+ * `controls()` returns the switches { offline, handover }, and `expand` fills in files the user queued.
  */
-export function createChatHandler({ pick, extraTools = () => ({}), approval, approvalSecret, instructions, steps = 6 }) {
+export function createChatHandler({ pick, extraTools = () => ({}), approval, approvalSecret, instructions, steps = 6, controls = () => ({}), expand }) {
   return async function POST(request) {
+    const started = Date.now()
     // Other sites must not be able to spend this deployment's credits.
     const origin = request.headers.get('origin')
     const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host')
@@ -188,26 +204,43 @@ export function createChatHandler({ pick, extraTools = () => ({}), approval, app
       return fail(error.status ?? 500, error.status ? error.message : 'The model could not be opened.')
     }
     if (!chosen) return fail(400, 'Choose a model first.')
+    const { offline = false, handover: canHandOver = false } = controls()
+    if (offline && chosen.cloud) return fail(403, 'The offline lock is on, so nothing was sent to the cloud.')
 
-    const allTools = { ...tools, ...(await extraTools()), ...chosen.extraTools }
-    const usable = chosen.tools === false ? undefined : allTools
-    let messages
+    const run = { cloud: Boolean(chosen.cloud), cleared: body.clearance === 'raw', private: false }
+    let allTools, messages, allow
     try {
-      messages = await convertToModelMessages(fitMessages(trimHistory(body.messages), body.model, chosen.images), {
-        tools: allTools,
-        ignoreIncompleteToolCalls: true,
-      })
-    } catch {
+      let history = fitMessages(trimHistory(body.messages), body.model, chosen.images)
+      if (run.cloud) {
+        // An OK covers the message it was given for, never what came before it.
+        const now = run.cleared ? history.findLastIndex((m) => m.role === 'user') : history.length
+        history = [...withhold(history.slice(0, now)).messages, ...history.slice(now)]
+      } else run.private = holdsPrivate(history)
+      if (expand) history = await expand(history, run, chosen.context)
+      // Only what the user has just agreed to is let through. Anything a tool finds later is still checked.
+      if (run.cleared) {
+        const asked = history.slice(history.findLastIndex((m) => m.role === 'user'))
+        const texts = asked.flatMap((m) => m.parts.flatMap((p) => [p.text, p.output?.text].filter(Boolean)))
+        allow = new Set(texts.flatMap((t) => findSecrets(t).map((s) => s.value)))
+      }
+      allTools = { ...tools, ...(await extraTools(run)), ...chosen.extraTools, ...(!run.cloud && canHandOver && !offline && handover) }
+      if (offline) for (const name of ONLINE) delete allTools[name]
+      messages = await convertToModelMessages(history, { tools: allTools, ignoreIncompleteToolCalls: true })
+    } catch (error) {
+      if (error.status) return fail(error.status, error.message)
+      console.error('[jarvis]', error)
       return fail(400, 'That request could not be read.')
     }
+    const usable = chosen.tools === false ? undefined : allTools
 
     const noTools = 'This model cannot use tools, so you can only talk. If the user wants something done, tell them to choose a model that can use tools.'
+    let firstToken = 0
     const result = streamText({
-      model: chosen.model,
+      model: run.cloud ? wrapLanguageModel({ model: chosen.model, middleware: redactor(allow) }) : chosen.model,
       instructions: buildInstructions(body.context, usable ? instructions : noTools),
       messages,
       tools: usable,
-      toolApproval: usable && approval,
+      toolApproval: usable && approval?.(run),
       experimental_toolApprovalSecret: approvalSecret,
       stopWhen: isStepCount(steps),
       maxOutputTokens: chosen.maxOutputTokens ?? 8000,
@@ -219,7 +252,17 @@ export function createChatHandler({ pick, extraTools = () => ({}), approval, app
       stream: toUIMessageStream({
         stream: result.stream,
         onError: explainError,
-        messageMetadata: ({ part }) => (part.type === 'start' ? { model: body.model } : undefined),
+        messageMetadata: ({ part }) => {
+          if (part.type === 'start') return { model: body.model, tier: run.cloud ? 'cloud' : 'local', ...(!run.cloud && { local: true }), ...(run.private && { private: true }) }
+          if (part.type === 'text-delta' || part.type === 'reasoning-delta') firstToken ||= Date.now()
+          if (part.type === 'finish')
+            return {
+              ...(run.private && { private: true }),
+              usage: { input: part.totalUsage?.inputTokens ?? 0, output: part.totalUsage?.outputTokens ?? 0 },
+              ms: Date.now() - started,
+              firstMs: firstToken ? firstToken - started : null,
+            }
+        },
       }),
     })
   }

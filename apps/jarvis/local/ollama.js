@@ -51,8 +51,20 @@ export function createLocalModels({ address = ollamaAddress(), context = 16_384 
     return { status: usable.length ? 'ok' : 'empty', models: usable }
   }
 
+  /** Models in memory right now, for the status strip. */
+  async function loaded() {
+    try {
+      const res = await fetch(`${address}/api/ps`, { signal: AbortSignal.timeout(1500) })
+      const { models = [] } = await res.json()
+      return models.map((m) => ({ name: m.name, size: size(m.size ?? 0), onGpu: m.size ? Math.round((100 * (m.size_vram ?? 0)) / m.size) : 0 }))
+    } catch {
+      return []
+    }
+  }
+
   return {
     list,
+    loaded,
     async pick(id) {
       const { status, models } = await list()
       if (status === 'off') throw Object.assign(new Error('Ollama is not running on your PC. Start it and try again.'), { status: 503 })
@@ -62,6 +74,9 @@ export function createLocalModels({ address = ollamaAddress(), context = 16_384 
         model: provider(entry.name),
         tools: entry.tools,
         images: entry.images,
+        // Ollama can pass a prompt on to its own servers. That counts as leaving the PC.
+        cloud: entry.remote,
+        context: entry.context,
         // Ollama's usual 4,096 tokens would cut off the instructions and tools.
         options: { ollama: { options: { num_ctx: entry.context } } },
       }

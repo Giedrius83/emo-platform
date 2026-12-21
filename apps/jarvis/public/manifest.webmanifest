@@ -1,9 +1,9 @@
 {
-  "name": "Jarvis",
+  "name": "J.A.R.V.I.S.",
   "short_name": "Jarvis",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f7f4ec",
-  "theme_color": "#f7f4ec",
+  "background_color": "#050b14",
+  "theme_color": "#050b14",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

@@ -7,11 +7,11 @@ import { cloudEntry, namedAgents, openCloud, sortCloud, toPublic } from '../serv
 import { createHosted } from '../server/hosted.js'
 import { searchWeb } from '../server/search.js'
 import { getWeather } from '../server/weather.js'
-import { isStop, nextSentences, parseAddress, pickLanguage, toSpeakable } from '../src/lib/speech.js'
-import { dropPhotos } from '../src/lib/media.js'
-import { defaultModel } from '../src/lib/models.js'
-import { merge } from '../src/lib/pc.js'
-import { clientTools, emptyState, formatLeft, loadState, takeFinished } from '../src/lib/store.js'
+import { isStop, nextSentences, parseAddress, pickLanguage, toSpeakable } from '../src/lib/speech.ts'
+import { dropPhotos } from '../src/lib/media.ts'
+import { cloudModel, localModel } from '../src/lib/models.ts'
+import { merge } from '../src/lib/api.ts'
+import { clientTools, emptyState, formatLeft, loadState, takeFinished } from '../src/lib/store.ts'
 
 test('the name is found anywhere in a sentence', () => {
   for (const [said, command] of [
@@ -187,14 +187,13 @@ test('cloud models are filtered, sorted and shown without their key', () => {
     assert.equal(openCloud(entry({ npm })).modelId, 'm')
 })
 
-test('the first model is one on this PC that can use tools', () => {
-  const lists = (local, cloud) => ({ local: { models: local }, cloud: { models: cloud } })
-  const cloud = [{ id: 'cloud:free', free: true }, { id: 'vercel:free', free: true }]
-  assert.equal(defaultModel(lists([{ id: 'chat', tools: false }, { id: 'away', tools: true, remote: true }, { id: 'good', tools: true }], cloud)).id, 'good')
-  assert.equal(defaultModel(lists([{ id: 'chat', tools: false }], cloud.slice(0, 1))).id, 'chat')
-  assert.equal(defaultModel(lists([], cloud)).id, 'vercel:free')
-  assert.equal(defaultModel(lists([], cloud.slice(0, 1))), null)
-  assert.equal(defaultModel(lists([], [])), null)
+test('a local model is preselected, a cloud one never is, except Vercel’s own free one', () => {
+  const lists = { local: { models: [{ id: 'chat', tools: false }, { id: 'good', tools: true }] }, cloud: { models: [{ id: 'cloud:free', free: true }] } }
+  assert.equal(localModel(lists, '').id, 'good')
+  assert.equal(localModel(lists, 'chat').id, 'chat')
+  assert.equal(cloudModel(lists, ''), null)
+  assert.equal(cloudModel(lists, 'cloud:free').id, 'cloud:free')
+  assert.equal(cloudModel({ cloud: { models: [{ id: 'vercel:free' }] } }, 'gone').id, 'vercel:free')
 })
 
 test('the hosted copy offers OpenCode models only with a key', async () => {

@@ -1,6 +1,7 @@
 import { generateText, tool } from 'ai'
 import { z } from 'zod'
 import { openCloud } from './cloud.js'
+import { redact } from './guard.js'
 
 /** Lets Jarvis put a question to another assistant. `installed` run on the PC, `cloud` through OpenCode. */
 export function askAgentTool({ cloud = {}, installed = {}, askInstalled }) {
@@ -17,7 +18,7 @@ export function askAgentTool({ cloud = {}, installed = {}, askInstalled }) {
           if (installed[agent]) return { agent, answer: await askInstalled(installed[agent], prompt, abortSignal) }
           const { text } = await generateText({
             model: openCloud(cloud[agent]),
-            prompt,
+            prompt: redact(prompt),
             maxOutputTokens: 4000,
             abortSignal,
             providerOptions: { openai: { store: false } },

@@ -60,6 +60,7 @@ export function openCloud({ access }) {
 export const pickCloud = (entry) => ({
   model: openCloud(entry),
   images: entry.images,
+  cloud: true,
   // Nothing is kept on the provider's side, so every request carries what it needs.
   options: { openai: { store: false } },
 })

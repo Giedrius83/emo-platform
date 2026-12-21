@@ -9,12 +9,19 @@ import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { createChatHandler } from '../server/chat.js'
 import { namedAgents, toPublic } from '../server/cloud.js'
+import { findSecrets } from '../server/guard.js'
+import { decide, estimateTokens } from '../server/router.js'
+import { createBiometrics } from './biometrics.js'
 import { DATA_DIR, HOME, readJson, UPLOADS, writeJson } from './config.js'
+import { loadControls } from './controls.js'
 import { createFiles } from './files.js'
 import { createLocalModels } from './ollama.js'
 import { createCloudModels } from './opencode.js'
+import { createExpander } from './queue.js'
 import { findAgents } from './run.js'
-import { createLocalTools, localInstructions, NEEDS_OK } from './tools.js'
+import { createSystem } from './system.js'
+import { createLocalTools, localInstructions, needsOk } from './tools.js'
+import { watchFiles } from './watch.js'
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist')
 const MAX_UPLOAD = 4 * 1024 ** 3
@@ -41,18 +48,46 @@ async function readBody(req, limit) {
   return Buffer.concat(chunks)
 }
 
+const denied = (status, message) => Object.assign(new Error(message), { status })
+
 export async function createAgentServer(config, { local, cloud } = {}) {
-  const files = createFiles({ folders: config.folders, home: HOME })
+  const controls = await loadControls()
+  const { state } = controls
+  const files = createFiles({ folders: config.folders, home: HOME, marks: () => state.marks })
+  const system = createSystem()
+  const biometrics = createBiometrics()
+  const watcher = watchFiles(config.folders.map((f) => path.resolve(HOME, f)))
   const agents = await findAgents(config.agents)
   await mkdir(DATA_DIR, { recursive: true, mode: 0o700 })
   local ??= createLocalModels({ context: config.ollamaContext })
   cloud ??= createCloudModels({ cwd: DATA_DIR })
   // This takes a few seconds, so it must not hold up the start.
   cloud.refresh()
+  const needFiles = () => {
+    if (!state.filesAccess) throw denied(403, 'Access to files is switched off.')
+  }
+
+  /** Both lists as the page shows them. Ollama's own cloud models belong with the cloud, since they leave the PC. */
+  async function lists(refresh) {
+    const [here, away] = await Promise.all([local.list(), refresh ? cloud.refresh() : cloud.list()])
+    const remote = here.models.filter((m) => m.remote).map((m) => ({ ...m, group: 'Ollama cloud', price: null, free: false }))
+    const models = here.models.filter((m) => !m.remote)
+    return {
+      local: { status: here.status === 'ok' && !models.length ? 'empty' : here.status, models },
+      cloud: { status: remote.length && away.status !== 'loading' ? 'ok' : away.status, models: [...away.models.map(toPublic), ...remote] },
+    }
+  }
+
   const chat = createChatHandler({
     pick: (id) => (id.startsWith('local:') ? local.pick(id) : cloud.pick(id)),
-    extraTools: () => createLocalTools({ files, home: HOME, agents, cloud: namedAgents(cloud.list().models) }),
-    approval: config.askFirst ? NEEDS_OK : undefined,
+    controls: () => ({ offline: state.offline, handover: state.fallback }),
+    expand: createExpander(files, () => state.filesAccess),
+    extraTools: (run) => {
+      const all = createLocalTools({ files, home: HOME, agents: state.filesAccess ? agents : {}, cloud: namedAgents(cloud.list().models), run })
+      if (state.filesAccess) return all
+      return all.ask_agent ? { ask_agent: all.ask_agent } : {}
+    },
+    approval: needsOk(config.askFirst),
     approvalSecret: config.approvalSecret,
     instructions: localInstructions(HOME, UPLOADS),
     steps: 20,
@@ -67,10 +102,83 @@ export async function createAgentServer(config, { local, cloud } = {}) {
   const routes = {
     'GET /api/hello': (req, res) => json(res, 200, { pc: hostname(), agents: Object.keys(agents) }),
 
-    async 'GET /api/models'(req, res, url) {
-      const wanted = url.searchParams.has('refresh') ? cloud.refresh() : cloud.list()
-      const [here, away] = await Promise.all([local.list(), wanted])
-      json(res, 200, { local: here, cloud: { ...away, models: away.models.map(toPublic) } })
+    'GET /api/models': async (req, res, url) => json(res, 200, await lists(url.searchParams.has('refresh'))),
+
+    async 'GET /api/system'(req, res) {
+      const [readings, loaded] = await Promise.all([system.read(), local.loaded?.() ?? []])
+      const { status, models } = cloud.list()
+      json(res, 200, { ...readings, at: Date.now(), files: watcher.status(), loaded, cloud: { status, count: models.length }, controls: controls.shown() })
+    },
+
+    async 'PUT /api/controls'(req, res) {
+      await controls.set(JSON.parse(await readBody(req, 10_000)))
+      json(res, 200, controls.shown())
+    },
+
+    async 'GET /api/files'(req, res, url) {
+      needFiles()
+      const query = url.searchParams.get('find')
+      if (!query) return json(res, 200, { roots: config.folders, ...(await files.browse(url.searchParams.get('path') || config.folders[0])) })
+      const { found, complete } = await files.find(query, url.searchParams.get('path') || config.folders[0])
+      const entries = await Promise.all(
+        found.map(async (f) => {
+          const full = f.replace(/[\\/]$/, '')
+          return { name: path.basename(full), path: full, folder: full !== f, private: await files.privacy(full) }
+        }),
+      )
+      json(res, 200, { entries, complete })
+    },
+    async 'POST /api/files/read'(req, res) {
+      needFiles()
+      const { path: wanted, start = 0 } = JSON.parse(await readBody(req, 10_000))
+      if (typeof wanted !== 'string' || !Number.isSafeInteger(start) || start < 0) throw denied(400, 'Name a file.')
+      json(res, 200, await files.read(wanted, start))
+    },
+    async 'PUT /api/files/mark'(req, res) {
+      needFiles()
+      const { path: wanted, private: isPrivate } = JSON.parse(await readBody(req, 10_000))
+      const file = await files.resolve(String(wanted))
+      await controls.mark(file, isPrivate)
+      json(res, 200, { path: file, private: await files.privacy(file) })
+    },
+
+    /** Say where a prompt would go and what in it is private. Nothing is sent anywhere. */
+    async 'POST /api/route'(req, res) {
+      const { text = '', files: wanted = [], tokens = 0, route = 'auto', localModel = '', cloudModel = '' } = JSON.parse(await readBody(req, 5_000_000))
+      const sensitive = findSecrets(String(text)).map((s) => ({ what: s.kind, where: 'your message' }))
+      const queued = []
+      let size = Number(tokens) || estimateTokens(String(text).length)
+      for (const item of state.filesAccess ? wanted.slice(0, 20) : []) {
+        const read = await files.read(String(item)).catch(() => null)
+        if (!read) continue
+        const reason = read.private ?? (await files.privacy(read.file))
+        const name = path.basename(read.file)
+        queued.push({ path: read.file, private: reason })
+        size += estimateTokens(read.text?.length ?? 0)
+        if (reason) sensitive.push({ what: 'private file', where: name, why: reason })
+        for (const s of findSecrets(read.text ?? '')) sensitive.push({ what: s.kind, where: name })
+      }
+      const { local: here, cloud: away } = await lists()
+      const own = here.models.find((m) => m.id === localModel) ?? here.models.find((m) => m.tools) ?? here.models[0]
+      const other = away.models.find((m) => m.id === cloudModel)
+      const why = here.status === 'off' ? 'Ollama is not running' : 'no local model is installed'
+      const decision = decide({
+        text: String(text),
+        tokens: size,
+        files: queued,
+        secrets: sensitive.filter((s) => s.what !== 'private file').length,
+        route,
+        offline: state.offline,
+        fallback: state.fallback,
+        local: { ready: Boolean(own), context: own?.context, why },
+        cloud: { ready: Boolean(other) },
+      })
+      json(res, 200, { ...decision, model: { local: own?.id, cloud: other?.id }[decision.target] ?? null, localReady: Boolean(own), found: sensitive })
+    },
+
+    async 'POST /api/biometrics'(req, res) {
+      const taken = biometrics.push(JSON.parse(await readBody(req, 10_000)))
+      json(res, taken.length ? 200 : 400, taken.length ? { taken } : { error: 'No usable values.' })
     },
 
     'GET /api/memory': (req, res) => json(res, 200, memory),
@@ -105,6 +213,7 @@ export async function createAgentServer(config, { local, cloud } = {}) {
     },
 
     async 'GET /api/file'(req, res, url) {
+      needFiles()
       const file = await files.resolve(url.searchParams.get('path') ?? '')
       const info = await stat(file)
       if (!info.isFile()) return json(res, 404, { error: 'Not a file.' })
@@ -144,7 +253,11 @@ export async function createAgentServer(config, { local, cloud } = {}) {
       .end(body)
   }
 
-  return createServer(async (req, res) => {
+  const signedIn = (req) => matches(/(?:^|;\s*)jarvis=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '', cookie)
+  // A page on another site must not be able to act with the cookie.
+  const foreign = ({ headers: { origin, host } }) => Boolean(origin) && (!URL.canParse(origin) || new URL(origin).host !== host)
+
+  const server = createServer(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff')
     res.setHeader('x-frame-options', 'DENY')
     res.setHeader('referrer-policy', 'no-referrer')
@@ -156,16 +269,13 @@ export async function createAgentServer(config, { local, cloud } = {}) {
         res.setHeader('set-cookie', `jarvis=${cookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`)
         return res.writeHead(303, { location: '/' }).end()
       }
-      const sent = /(?:^|;\s*)jarvis=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? ''
-      if (!matches(sent, cookie))
+      // A watch or its app cannot sign in with the link, so it may show the key itself, for this one address.
+      const wearable = url.pathname === '/api/biometrics' && matches(req.headers.authorization ?? '', `Bearer ${config.key}`)
+      if (!wearable && !signedIn(req))
         return res
           .writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
           .end('Open Jarvis with the full link shown on your PC. It contains your key.')
-
-      // A page on another site must not be able to act with this cookie.
-      const { origin, host } = req.headers
-      if (origin && (!URL.canParse(origin) || new URL(origin).host !== host))
-        return json(res, 403, { error: 'Cross-site requests are not allowed.' })
+      if (foreign(req)) return json(res, 403, { error: 'Cross-site requests are not allowed.' })
 
       const route = routes[`${req.method} ${url.pathname}`]
       if (route) return await route(req, res, url)
@@ -174,7 +284,19 @@ export async function createAgentServer(config, { local, cloud } = {}) {
     } catch (error) {
       if (res.headersSent) return res.destroy()
       const status = error.status ?? (error.code === 'ENOENT' ? 404 : 400)
-      json(res, status, { error: error.code ? 'That did not work.' : error.message })
+      json(res, status, { error: error.code || error instanceof SyntaxError ? 'That did not work.' : error.message })
     }
   })
+
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => socket.destroy())
+    if (new URL(req.url, 'http://localhost').pathname !== '/ws/biometrics' || !signedIn(req) || foreign(req)) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+    biometrics.connect(req, socket, head)
+  })
+  server.on('close', () => {
+    system.stop()
+    watcher.stop()
+    biometrics.close()
+  })
+  return server
 }

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { access, constants } from 'node:fs/promises'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 
 const WINDOWS = process.platform === 'win32'
 const LIMIT = 20_000
@@ -28,7 +29,8 @@ export function start(command, args, options = {}) {
   let running = true
   const ended = () => (running = false)
   child.on('error', ended).on('exit', ended)
-  child.stdout.resume()
+  if (options.onLine) createInterface({ input: child.stdout }).on('line', options.onLine)
+  else child.stdout.resume()
   child.stderr.resume()
   return { running: () => running, stop: () => running && kill() }
 }

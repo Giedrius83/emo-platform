@@ -1,5 +1,6 @@
 import { mkdir, open, opendir, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { privateName, privateText } from '../server/guard.js'
 
 // Places that hold passwords, keys and logins. Never read or written, whatever is asked.
 const PRIVATE = [
@@ -16,6 +17,9 @@ const isInside = (root, target) => {
 }
 const isPrivate = (target) => target.split(/[\\/]/).some((part) => PRIVATE.some((re) => re.test(part)))
 
+/** Names that are never shown: dot files, system folders and places with keys. */
+export const hidden = (target) => target.split(/[\\/]/).some((part) => part.startsWith('.') || SKIP.has(part)) || isPrivate(target)
+
 /** Follow links in the part of the path that exists, so a link cannot lead outside. */
 async function realTarget(target) {
   try {
@@ -28,7 +32,7 @@ async function realTarget(target) {
   }
 }
 
-export function createFiles({ folders, home }) {
+export function createFiles({ folders, home, marks = () => ({}) }) {
   async function resolve(input) {
     const wanted = path.resolve(home, input.replace(/^~(?=$|[\\/])/, home))
     const target = await realTarget(wanted)
@@ -36,6 +40,48 @@ export function createFiles({ folders, home }) {
     if (!roots.some((root) => isInside(root, target))) throw new Error('That is outside the folders Jarvis may use.')
     if (isPrivate(wanted) || isPrivate(target)) throw new Error('That place holds passwords or keys, so it is off limits.')
     return target
+  }
+
+  const vaults = new Map()
+  async function inVault(dir) {
+    if (!vaults.has(dir)) {
+      const parent = path.dirname(dir)
+      const own = await stat(path.join(dir, '.obsidian')).catch(() => null)
+      vaults.set(dir, Boolean(own) || (parent !== dir && (await inVault(parent))))
+    }
+    return vaults.get(dir)
+  }
+
+  /** Why a file must stay on this PC, or null. The user's own mark on it, or on the nearest folder, decides first. */
+  async function privacy(file, text) {
+    const own = marks()
+    for (let at = file; ; at = path.dirname(at)) {
+      if (at in own) return own[at] ? 'your mark' : null
+      if (path.dirname(at) === at) break
+    }
+    const roots = await Promise.all(folders.map((f) => realTarget(path.resolve(home, f))))
+    const root = roots.find((r) => isInside(r, file)) ?? ''
+    return privateName(path.relative(root, file)) ?? ((await inVault(path.dirname(file))) ? 'being in your Obsidian vault' : text ? privateText(text) : null)
+  }
+
+  /** A folder for the file explorer, folders first. */
+  async function browse(input) {
+    const dir = await resolve(input)
+    const entries = (await readdir(dir, { withFileTypes: true })).filter((e) => !hidden(e.name))
+    const parent = path.dirname(dir)
+    const rows = await Promise.all(
+      entries.slice(0, 500).map(async (e) => {
+        const full = path.join(dir, e.name)
+        const info = await stat(full).catch(() => null)
+        return info && { name: e.name, path: full, folder: info.isDirectory(), size: info.size, modified: info.mtimeMs, private: await privacy(full) }
+      }),
+    )
+    return {
+      path: dir,
+      parent: await resolve(parent).then((p) => (p === dir ? null : p), () => null),
+      total: entries.length,
+      entries: rows.filter(Boolean).sort((a, b) => b.folder - a.folder || a.name.localeCompare(b.name)),
+    }
   }
 
   async function list(input) {
@@ -64,7 +110,9 @@ export function createFiles({ folders, home }) {
       await handle.read(buffer, 0, buffer.length, start)
       if (buffer.includes(0)) return { file, size, error: 'This is not a text file.' }
       const end = start + buffer.length
-      return { file, size, text: buffer.toString('utf8'), ...(end < size && { nextStart: end }) }
+      const text = buffer.toString('utf8')
+      const reason = await privacy(file, text)
+      return { file, size, text, ...(end < size && { nextStart: end }), ...(reason && { private: reason }) }
     } finally {
       await handle.close()
     }
@@ -99,5 +147,5 @@ export function createFiles({ folders, home }) {
     return { file, bytes: Buffer.byteLength(text) }
   }
 
-  return { resolve, list, read, find, write }
+  return { resolve, privacy, browse, list, read, find, write }
 }

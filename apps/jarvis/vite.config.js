@@ -1,3 +1,4 @@
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { Readable } from 'node:stream'
 import { defineConfig } from 'vite'
@@ -42,7 +43,7 @@ function devApi() {
 }
 
 export default defineConfig({
-  plugins: [react(), devApi()],
+  plugins: [react(), tailwindcss(), devApi()],
   server: { port: 5174 },
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
 })

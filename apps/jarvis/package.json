@@ -1,12 +1,13 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "A personal agent you talk to, with local and cloud models of your choice.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "check": "tsc -p .",
     "test": "node --test",
     "agent": "node local/start.js"
   },
@@ -16,18 +17,27 @@
     "@ai-sdk/openai": "^4.0.143",
     "@ai-sdk/openai-compatible": "^3.0.111",
     "@ai-sdk/react": "^4.0.213",
-    "@fontsource-variable/instrument-sans": "^5.3.1",
-    "@fontsource-variable/newsreader": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/orbitron": "^5.3.1",
+    "@fontsource/rajdhani": "^5.3.1",
     "ai": "^7.1.17",
     "lucide-react": "^1.94.0",
+    "motion": "^15.0.3",
     "ollama-ai-provider-v2": "^4.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
     "vite": "^7.3.8"
   }
 }

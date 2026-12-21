@@ -44,5 +44,8 @@ export async function loadConfig() {
     ...kept,
   }
   await writeJson('config.json', config)
+  // Settings from the environment win for this run and are not saved.
+  if (process.env.JARVIS_ROOT) config.folders = process.env.JARVIS_ROOT.split(path.delimiter).filter(Boolean)
+  if (process.env.JARVIS_PORT) config.port = Number(process.env.JARVIS_PORT)
   return config
 }

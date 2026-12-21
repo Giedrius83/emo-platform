@@ -1,7 +1,7 @@
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 
-const usage = { inputTokens: { total: 1, noCache: 1 }, outputTokens: { total: 1, text: 1 } }
+const usage = (output) => ({ inputTokens: { total: 1480, noCache: 1480 }, outputTokens: { total: output, text: output } })
 
 /** Starts a timer when asked for one, otherwise chats. Enough to exercise the whole loop. */
 export const mockModel = () =>
@@ -18,7 +18,8 @@ export const mockModel = () =>
         { type: 'text-end', id: 't' },
       ]
       let body
-      if (last.role === 'tool') body = say('All set. I will let you know when it is time.')
+      if (last.role === 'tool') body = say(said.includes('you are now the cloud') ? 'I have taken over. Here is the full answer.' : 'All set. I will let you know when it is time.')
+      else if (said.includes('not sure')) body = call('hand_to_cloud', { reason: 'this needs deeper legal knowledge than I have' })
       else if (said.includes('command')) body = call('run_command', { command: 'echo made > ~/made.txt', why: 'Create a small test file' })
       else if (said.includes('timer')) body = call('set_timer', { seconds: said.includes('second') ? 3 : 600, label: 'Pasta' })
       else if (said.includes('task')) body = call('add_task', { text: 'Send the invoice', due: '2026-12-22' })
@@ -28,7 +29,7 @@ export const mockModel = () =>
       return {
         stream: simulateReadableStream({
           chunkDelayInMs: 15,
-          chunks: [...body, { type: 'finish', finishReason: { unified: reason }, usage }],
+          chunks: [...body, { type: 'finish', finishReason: { unified: reason }, usage: usage(body.length * 2) }],
         }),
       }
     },

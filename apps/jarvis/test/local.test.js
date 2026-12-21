@@ -6,6 +6,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
+import { WebSocket } from 'ws'
 
 const home = await realpath(await mkdtemp(path.join(tmpdir(), 'jarvis-')))
 process.env.JARVIS_HOME = home
@@ -19,7 +20,7 @@ const { loadConfig } = await import('../local/config.js')
 const { createAgentServer } = await import('../local/server.js')
 const { createChatHandler } = await import('../server/chat.js')
 const { createFiles } = await import('../local/files.js')
-const { createLocalTools } = await import('../local/tools.js')
+const { createLocalTools, needsOk } = await import('../local/tools.js')
 const { turnOff, turnOn } = await import('../local/autostart.js')
 const { createLocalModels, ollamaAddress } = await import('../local/ollama.js')
 const { createCloudModels, readProviders } = await import('../local/opencode.js')
@@ -220,4 +221,117 @@ test('a command runs only after a genuine approval', async () => {
   assert.equal(await made(), null, 'a refusal must not run')
   await chat(reply({ id, approved: true, signature }))
   assert.equal(await made(), 'hi\n')
+})
+
+const say = (text) => ({ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] })
+const queue = (file) => ({ type: 'text', text: `[file on PC: ${file}]` })
+const answers = () =>
+  new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: simulateReadableStream({ chunks: [{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'ok' }, { type: 'text-end', id: 't' }, { type: 'finish', finishReason: { unified: 'stop' }, usage }] }),
+    }),
+  })
+
+test('the guard decides what a cloud model may see', async (t) => {
+  const away = answers()
+  const here = answers()
+  const entry = (id, remote = false) => ({ id, name: id, tools: true, images: false, remote, context: 16384 })
+  const guarded = await createAgentServer(config, {
+    local: { list: async () => ({ status: 'ok', models: [entry('local:here'), entry('local:far', true)] }), pick: async (id) => ({ model: id === 'local:far' ? away : here, tools: true, cloud: id === 'local:far', context: 16384 }) },
+    cloud: { refresh: async () => ({}), list: () => ({ status: 'ok', models: [{ id: 'cloud:x', name: 'X', access: { model: 'x' } }] }), pick: async () => ({ model: away, cloud: true }) },
+  })
+  await new Promise((r) => guarded.listen(0, '127.0.0.1', r))
+  t.after(() => guarded.close())
+  const at = `http://127.0.0.1:${guarded.address().port}`
+  const ask = async (url, body, method = 'POST') => fetch(at + url, { method, headers: { cookie }, body: JSON.stringify(body) })
+  const talk = async (model, messages, clearance) => (await ask('/api/chat', { messages, context, model, clearance })).text()
+  const seen = (m) => JSON.stringify(m.doStreamCalls.at(-1).prompt)
+
+  const docs = path.join(home, 'Work')
+  await mkdir(path.join(docs, 'Vault', '.obsidian'), { recursive: true })
+  await writeFile(path.join(docs, 'plan.txt'), 'launch in May\npassword: hunter2!')
+  await writeFile(path.join(docs, 'Vault', 'idea.md'), 'my quiet idea')
+  const plan = path.join(docs, 'plan.txt')
+  const idea = path.join(docs, 'Vault', 'idea.md')
+  const both = { ...say('Compare these'), parts: [queue(plan), queue(idea), { type: 'text', text: 'Compare. api_key=zzz999' }] }
+
+  await talk('local:here', [both])
+  assert.match(seen(here), /quiet idea/)
+  assert.match(seen(here), /hunter2/)
+
+  await talk('cloud:x', [both])
+  assert.match(seen(away), /launch in May/)
+  assert.doesNotMatch(seen(away), /quiet idea|hunter2|zzz999/)
+  await talk('local:far', [both])
+  assert.doesNotMatch(seen(away), /quiet idea|hunter2|zzz999/, 'Ollama cloud counts as cloud')
+
+  await talk('cloud:x', [both], 'raw')
+  assert.match(seen(away), /quiet idea/)
+  assert.match(seen(away), /hunter2/)
+  await talk('cloud:x', [both, { id: 'a', role: 'assistant', metadata: { private: true }, parts: [{ type: 'text', text: 'about the idea' }] }, say('and now?')], 'raw')
+  assert.doesNotMatch(seen(away), /quiet idea|hunter2|about the idea/, 'an OK covers one message only')
+
+  const routed = await (await ask('/api/route', { text: 'Compare these', files: [plan, idea], cloudModel: 'cloud:x' })).json()
+  assert.equal(routed.target, 'local')
+  assert.deepEqual(routed.found.map((f) => f.what).sort(), ['password', 'private file'])
+
+  const list = await (await fetch(`${at}/api/models`, { headers: { cookie } })).json()
+  assert.deepEqual(list.local.models.map((m) => m.id), ['local:here'])
+  assert.ok(list.cloud.models.some((m) => m.id === 'local:far'))
+
+  await ask('/api/files/mark', { path: idea, private: false }, 'PUT')
+  await talk('cloud:x', [both])
+  assert.match(seen(away), /quiet idea/, 'the user can lift a mark')
+  await ask('/api/files/mark', { path: docs, private: true }, 'PUT')
+  const folder = await (await fetch(`${at}/api/files?path=${encodeURIComponent(docs)}`, { headers: { cookie } })).json()
+  assert.deepEqual(folder.entries.map((e) => [e.name, Boolean(e.private)]), [['Vault', true], ['plan.txt', true]])
+
+  const calls = away.doStreamCalls.length
+  await ask('/api/controls', { offline: true, filesAccess: false }, 'PUT')
+  assert.equal((await ask('/api/chat', { messages: [say('hi')], context, model: 'cloud:x', clearance: 'raw' })).status, 403)
+  assert.equal(away.doStreamCalls.length, calls)
+  await talk('local:here', [both])
+  assert.doesNotMatch(seen(here), /quiet idea/)
+  const names = here.doStreamCalls.at(-1).tools.map((x) => x.name)
+  for (const name of ['web_search', 'ask_agent', 'hand_to_cloud', 'read_file', 'run_command']) assert.ok(!names.includes(name), name)
+  assert.equal((await ask('/api/files/read', { path: plan })).status, 403)
+  await ask('/api/controls', { offline: false, filesAccess: true }, 'PUT')
+})
+
+test('cloud models cannot open private files with a tool', async () => {
+  const files = createFiles({ folders: [home], home, marks: () => ({}) })
+  const file = path.join(home, 'Documents', 'diary.txt')
+  await writeFile(file, 'dear diary')
+  const cloudRun = { cloud: true }
+  assert.doesNotMatch(JSON.stringify(await createLocalTools({ files, home, run: cloudRun }).read_file.execute({ path: file, start: 0 }, {})), /dear/)
+  const run = { cloud: false }
+  assert.equal((await createLocalTools({ files, home, run }).read_file.execute({ path: file, start: 0 }, {})).text, 'dear diary')
+  assert.equal(run.private, true)
+  assert.equal(needsOk(true)(run).web_search(), 'user-approval')
+  assert.equal(needsOk(true)({ cloud: false }).web_search(), undefined)
+})
+
+test('vitals arrive over a guarded socket, and real ones replace the simulation', async () => {
+  const open = (headers) =>
+    new Promise((resolve) => {
+      const ws = new WebSocket(`${base.replace('http', 'ws')}/ws/biometrics`, { headers })
+      ws.on('error', () => resolve(null))
+      ws.on('message', (data) => (ws.terminate(), resolve(JSON.parse(data))))
+    })
+  assert.equal(await open({}), null)
+  assert.equal(await open({ cookie, origin: 'https://evil.test' }), null)
+  assert.deepEqual((await open({ cookie })).live, [])
+  const push = (key, body) => fetch(`${base}/api/biometrics`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify(body) })
+  assert.equal((await push('wrong', { heartRate: 61 })).status, 401)
+  assert.equal((await push(config.key, { heartRate: 900 })).status, 400)
+  assert.equal((await push(config.key, { heartRate: 61 })).status, 200)
+  const frame = await open({ cookie })
+  assert.deepEqual([frame.heartRate, frame.live], [61, ['heartRate']])
+  assert.equal((await fetch(`${base}/api/system`, { headers: { authorization: `Bearer ${config.key}` } })).status, 401)
+})
+
+test('system readings are real numbers', async () => {
+  const reading = await (await call('/api/system')).json()
+  assert.ok(reading.cpu.cores > 0 && reading.memory.total > 0)
+  assert.deepEqual(reading.controls, { filesAccess: true, offline: false, fallback: true })
 })

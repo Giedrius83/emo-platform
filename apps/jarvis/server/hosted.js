@@ -51,7 +51,8 @@ export function createHosted({ key = process.env.OPENCODE_API_KEY, get = fetch }
     async pick(id) {
       if (id === FREE.id)
         return {
-          model: 'openai/gpt-5.4-nano',
+          model: gateway('openai/gpt-5.4-nano'),
+          cloud: true,
           images: true,
           maxOutputTokens: 2000,
           extraTools: { web_search: gateway.tools.perplexitySearch({ maxResults: 5, maxTokensPerPage: 512 }) },
