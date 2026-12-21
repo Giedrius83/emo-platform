@@ -110,20 +110,42 @@ function Settings({ settings, language, onChange }) {
         <select value={settings.model} onChange={(e) => onChange({ model: e.target.value })}>
           <option value="free">Free (GPT-5.4 nano)</option>
           <option value="fast">Fast (Claude Haiku, needs credits)</option>
+          <option value="gemini">Gemini (needs credits)</option>
+          <option value="grok">Grok (needs credits)</option>
           <option value="smart">Smartest (Claude Sonnet, needs credits)</option>
         </select>
       </label>
       <p className="hint">
-        Memory, tasks and chats stay in this browser and are sent to the AI only to answer you. Chrome and Safari may
+        Your data is sent to the AI only to answer you. Chrome and Safari may
         send microphone audio to Google or Apple to turn it into text.
       </p>
     </section>
   )
 }
 
-export default function Panel({ state, now, language, actions, open }) {
+function Pc({ pc }) {
+  return (
+    <section>
+      <h2>Your PC</h2>
+      {pc ? (
+        <p className="hint">
+          {pc.online ? `Connected to ${pc.pc}.` : `${pc.pc} is not answering. Check that it is on.`}
+          {pc.agents.length > 0 && ` Assistants found there: ${pc.agents.join(', ')}.`}
+        </p>
+      ) : (
+        <p className="hint">
+          Not connected, so Jarvis cannot reach your files here. Start the Jarvis agent on your PC and open the link it
+          shows. Memory and tasks stay in this browser.
+        </p>
+      )}
+    </section>
+  )
+}
+
+export default function Panel({ pc, state, now, language, actions, open }) {
   return (
     <aside className={`panel ${open ? 'open' : ''}`} id="panel" aria-label="Timers, tasks, memory and settings">
+      <Pc pc={pc} />
       <Timers timers={state.timers} now={now} onRemove={(id) => actions.remove('timers', id)} />
       <Tasks
         tasks={state.tasks}

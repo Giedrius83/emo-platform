@@ -19,6 +19,7 @@ export const mockModel = () =>
       ]
       let body
       if (last.role === 'tool') body = say('All set. I will let you know when it is time.')
+      else if (said.includes('command')) body = call('run_command', { command: 'echo made > ~/made.txt', why: 'Create a small test file' })
       else if (said.includes('timer')) body = call('set_timer', { seconds: said.includes('second') ? 3 : 600, label: 'Pasta' })
       else if (said.includes('task')) body = call('add_task', { text: 'Send the invoice', due: '2026-12-22' })
       else if (said.includes('remember')) body = call('remember', { text: 'Prefers window seats' })

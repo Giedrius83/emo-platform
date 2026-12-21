@@ -1,9 +1,15 @@
 import { useChat } from '@ai-sdk/react'
-import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls } from 'ai'
+import {
+  DefaultChatTransport,
+  lastAssistantMessageIsCompleteWithApprovalResponses,
+  lastAssistantMessageIsCompleteWithToolCalls,
+} from 'ai'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Conversation from './components/Conversation.jsx'
 import Panel from './components/Panel.jsx'
 import Voice from './components/Voice.jsx'
+import { attach, dropPhotos } from './lib/media.js'
+import { PcLink } from './lib/pc.js'
 import { isStop, Listener, nextSentences, parseAddress, pickLanguage, Speaker } from './lib/speech.js'
 import {
   clientTools,
@@ -56,11 +62,13 @@ function chime() {
 export default function App() {
   const [state, setState] = useState(() => loadState(localStorage))
   const stateRef = useRef(state)
+  const linkRef = useRef(null)
   // The ref changes at once, so a tool result and the request that follows it agree.
   const update = useCallback((next) => {
     stateRef.current = typeof next === 'function' ? next(stateRef.current) : next
     saveState(localStorage, stateRef.current)
     setState(stateRef.current)
+    linkRef.current?.sync()
   }, [])
 
   const language = state.settings.language || pickLanguage(navigator.language)
@@ -72,6 +80,36 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [rung, setRung] = useState([])
   const [panelOpen, setPanelOpen] = useState(false)
+  const [talking, setTalking] = useState(false)
+  const [attachments, setAttachments] = useState([])
+  const [attaching, setAttaching] = useState(false)
+  const [pc, setPc] = useState(null)
+  const fileInput = useRef(null)
+
+  // When the PC agent serves this page, memory lives there and every device shares it.
+  useEffect(() => {
+    let link
+    let gone = false
+    PcLink.hello().then((found) => {
+      if (!found || gone) return
+      setPc({ ...found, online: true })
+      link = new PcLink({
+        getState: () => stateRef.current,
+        onData: (data) => {
+          stateRef.current = { ...stateRef.current, ...data }
+          saveState(localStorage, stateRef.current)
+          setState(stateRef.current)
+        },
+        onConnection: (online) => setPc((p) => (p.online === online ? p : { ...p, online })),
+      })
+      linkRef.current = link
+      link.start()
+    })
+    return () => {
+      gone = true
+      link?.stop()
+    }
+  }, [])
 
   const turn = useRef({ spoken: false, room: '', aloud: false })
   const spokenUpTo = useRef({ id: null, at: 0 })
@@ -85,6 +123,9 @@ export default function App() {
     () =>
       new DefaultChatTransport({
         api: '/api/chat',
+        prepareSendMessagesRequest: ({ id, messages, body }) => ({
+          body: { ...body, id, messages: dropPhotos(messages.slice(-30)) },
+        }),
         body: () => {
           const { memories, tasks, timers, settings } = stateRef.current
           const lang = settings.language || pickLanguage(navigator.language)
@@ -105,10 +146,11 @@ export default function App() {
       }),
   )
 
-  const { messages, sendMessage, addToolOutput, setMessages, regenerate, stop, status, error, clearError } = useChat({
+  const { messages, sendMessage, addToolOutput, addToolApprovalResponse, setMessages, regenerate, stop, status, error, clearError } = useChat({
     messages: initialMessages,
     transport,
-    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
+    sendAutomaticallyWhen: (chat) =>
+      lastAssistantMessageIsCompleteWithToolCalls(chat) || lastAssistantMessageIsCompleteWithApprovalResponses(chat),
     onToolCall({ toolCall }) {
       const run = clientTools[toolCall.toolName]
       if (toolCall.dynamic || !run) return
@@ -144,7 +186,7 @@ export default function App() {
 
   const send = (text, { spoken = false, room: overheard = '' } = {}) => {
     const clean = text.trim()
-    if (!clean) return
+    if (!clean && !attachments.length) return
     interrupt()
     clearError()
     setNotice('')
@@ -152,8 +194,33 @@ export default function App() {
     turn.current = { spoken, room: overheard, aloud: speak === 'always' || (speak === 'voice' && spoken) }
     if ('Notification' in window && Notification.permission === 'default' && /timer|remind|minutt|laikmat/i.test(clean))
       Notification.requestPermission()
-    sendMessage({ text: clean })
+    const parts = attachments.flatMap((a) => a.parts)
+    sendMessage({ parts: clean ? [...parts, { type: 'text', text: clean }] : parts })
+    setAttachments([])
   }
+
+  const addFiles = async (list) => {
+    const chosen = [...list].slice(0, 8 - attachments.length)
+    if (!chosen.length) return
+    setAttaching(true)
+    setNotice('')
+    for (const file of chosen) {
+      try {
+        const attachment = await attach(file, pc && PcLink.upload)
+        setAttachments((a) => [...a, attachment])
+      } catch (err) {
+        setNotice(err.message)
+      }
+    }
+    setAttaching(false)
+  }
+
+  // Draw attention when Jarvis is waiting for an OK.
+  const waitingForOk =
+    !busy && messages.at(-1)?.parts.some((p) => p.state === 'approval-requested' && !p.approval?.isAutomatic)
+  useEffect(() => {
+    if (waitingForOk) chime()
+  }, [waitingForOk])
 
   // Read replies aloud sentence by sentence while they stream in.
   useEffect(() => {
@@ -180,7 +247,7 @@ export default function App() {
       if (isStop(said)) interrupt()
       return
     }
-    if (micMode.current === 'once') return send(said, { spoken: true })
+    if (micMode.current === 'talk') return Date.now() >= deafUntil.current && send(said, { spoken: true })
     if (Date.now() < deafUntil.current) return
 
     const { addressed, command } = parseAddress(said)
@@ -207,35 +274,29 @@ export default function App() {
         onFinal: (said) => handlers.current.onFinal(said),
         onError: (code) => {
           setNotice(MIC_ERRORS[code] ?? 'Listening stopped unexpectedly. Try again.')
+          setTalking(false)
           update((s) => ({ ...s, settings: { ...s.settings, alwaysListen: false } }))
         },
         onActive: (active) => {
           setListening(active)
-          if (active) return
-          setInterim('')
-          if (micMode.current === 'once') setMicEpoch((n) => n + 1)
+          if (!active) setInterim('')
         },
       }),
   )
-  const [micEpoch, setMicEpoch] = useState(0)
 
   const { alwaysListen } = state.settings
   useEffect(() => {
-    micMode.current = alwaysListen ? 'always' : 'off'
-    if (!alwaysListen || !Listener.supported) return
+    micMode.current = talking ? 'talk' : alwaysListen ? 'name' : 'off'
+    if (micMode.current === 'off' || !Listener.supported) return
     listener.start(language, { continuous: true })
     return () => listener.stop()
-  }, [alwaysListen, language, listener, micEpoch])
+  }, [talking, alwaysListen, language, listener])
 
   const talk = () => {
     speaker.unlock()
     if (speaking || busy) return interrupt()
-    if (micMode.current === 'once' && listening) return listener.stop()
     setNotice('')
-    // Starting ends any earlier session first, which must not count as this one ending.
-    micMode.current = 'off'
-    listener.start(language, { continuous: false })
-    micMode.current = 'once'
+    setTalking((t) => !t)
   }
 
   // Timers
@@ -270,7 +331,7 @@ export default function App() {
     {
       speaking: 'Speaking. Tap to stop',
       thinking: 'Thinking. Tap to stop',
-      listening: micMode.current === 'once' ? 'Listening…' : 'Say “Jarvis” anywhere in a sentence',
+      listening: talking ? 'Listening. Just talk, and tap to end' : 'Say “Jarvis” anywhere in a sentence',
       idle: Listener.supported ? 'Tap to talk' : 'Voice input needs Chrome, Edge or Safari. You can type below.',
     }[mood]
 
@@ -300,7 +361,7 @@ export default function App() {
           className="voice"
           onClick={talk}
           disabled={!Listener.supported && mood === 'idle'}
-          aria-label={speaking || busy ? 'Stop Jarvis' : listening ? 'Listening' : 'Talk to Jarvis'}
+          aria-label={speaking || busy ? 'Stop Jarvis' : talking ? 'End the conversation' : 'Talk to Jarvis'}
         >
           <Voice mood={mood} />
         </button>
@@ -319,7 +380,7 @@ export default function App() {
                   actions.setSettings({ alwaysListen: e.target.checked })
                 }}
               />
-              Keep listening
+              Listen for my name
             </label>
           )}
           <button onClick={newChat} disabled={messages.length === 0}>
@@ -336,7 +397,13 @@ export default function App() {
         </div>
       </header>
 
-      <main>
+      <main
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          addFiles(e.dataTransfer.files)
+        }}
+      >
         {rung.length > 0 && (
           <div className="rung" role="alert">
             <p>Time’s up: {rung.map((t) => t.label).join(', ')}</p>
@@ -352,31 +419,69 @@ export default function App() {
             regenerate()
           }}
           onStarter={send}
+          onAnswer={(id, approved) => addToolApprovalResponse({ id, approved })}
         />
+        {(attachments.length > 0 || attaching) && (
+          <ul className="attachments" aria-label="Attached files">
+            {attachments.map((a) => (
+              <li key={a.id}>
+                {a.preview && <img src={a.preview} alt="" />}
+                <span>{a.name}</span>
+                <button
+                  className="remove"
+                  onClick={() => setAttachments((all) => all.filter((x) => x.id !== a.id))}
+                  aria-label={`Remove ${a.name}`}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+            {attaching && <li>Preparing…</li>}
+          </ul>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!input.trim()) return
+            if (attaching || (!input.trim() && !attachments.length)) return
             speaker.unlock()
             send(input)
             setInput('')
           }}
         >
           <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            accept={pc ? undefined : 'image/*,video/*,text/*,.md,.csv,.json'}
+            onChange={(e) => {
+              addFiles(e.target.files)
+              e.target.value = ''
+            }}
+          />
+          <button type="button" onClick={() => fileInput.current.click()} aria-label="Add photos, videos or files">
+            Add
+          </button>
+          <input
             value={input}
+            onPaste={(e) => {
+              if (!e.clipboardData.files.length) return
+              e.preventDefault()
+              addFiles(e.clipboardData.files)
+            }}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Message Jarvis"
             aria-label="Message Jarvis"
             maxLength={8000}
           />
-          <button type="submit" disabled={!input.trim()}>
+          <button type="submit" className="primary" disabled={attaching || (!input.trim() && !attachments.length)}>
             Send
           </button>
         </form>
       </main>
 
-      <Panel state={state} now={now} language={language} actions={actions} open={panelOpen} />
+      <Panel pc={pc} state={state} now={now} language={language} actions={actions} open={panelOpen} />
     </div>
   )
 }

@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { simulateReadableStream } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { buildInstructions, createChatHandler, explainError, trimHistory } from '../server/chat.js'
+import { buildInstructions, createChatHandler, explainError, keepInlinePhotos, trimHistory } from '../server/chat.js'
 import { getWeather } from '../server/weather.js'
 import { isStop, nextSentences, parseAddress, pickLanguage, toSpeakable } from '../src/lib/speech.js'
+import { dropPhotos } from '../src/lib/media.js'
+import { merge } from '../src/lib/pc.js'
 import { clientTools, emptyState, formatLeft, loadState, takeFinished } from '../src/lib/store.js'
 
 test('the name is found anywhere in a sentence', () => {
@@ -123,7 +125,7 @@ test('the endpoint rejects bad, oversized and cross-site requests', async () => 
   const handler = createChatHandler({ model: mock() })
   assert.equal((await handler(post({ messages: [] }))).status, 400)
   assert.equal((await handler(post({ messages: [user], context, model: 'other/expensive' }))).status, 400)
-  assert.equal((await handler(post({ messages: ['x'.repeat(500_000)], context }))).status, 413)
+  assert.equal((await handler(post({ messages: ['x'.repeat(5_000_000)], context }))).status, 413)
   const evil = post({ messages: [user], context }, { origin: 'https://evil.test', host: 'jarvis.test' })
   assert.equal((await handler(evil)).status, 403)
 })
@@ -139,4 +141,17 @@ test('spoken replies are asked to be short', () => {
   const base = { ...context, memories: [], tasks: [], timers: [], room: '' }
   assert.match(buildInstructions({ ...base, spoken: true }), /read aloud/)
   assert.doesNotMatch(buildInstructions({ ...base, spoken: false }), /read aloud/)
+})
+
+test('changes from two devices are both kept', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => ({ id, text: id, done: false }))
+  const merged = merge({ tasks: [a, b] }, { tasks: [{ ...a, done: true }, c] }, { tasks: [a, b, d] })
+  assert.deepEqual(merged.tasks, [{ ...a, done: true }, d, c])
+})
+
+test('only inline photos are accepted, and old ones are dropped', () => {
+  const photo = { type: 'file', url: 'data:image/jpeg;base64,AAAA' }
+  const msg = (...parts) => ({ role: 'user', parts })
+  assert.equal(keepInlinePhotos([msg(photo, { type: 'file', url: 'http://10.0.0.1/' })])[0].parts.length, 1)
+  assert.deepEqual(dropPhotos([msg(photo), msg(photo), msg(photo)], 2).map((m) => m.parts.length), [0, 1, 1])
 })

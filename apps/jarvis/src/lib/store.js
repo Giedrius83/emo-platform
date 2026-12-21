@@ -1,5 +1,7 @@
-// Everything personal lives here, in this browser. The server only sees it
-// for the length of one request.
+import { dropPhotos } from './media.js'
+
+// Everything personal lives here, in this browser, and on the user's PC once it is
+// connected. The cloud server only sees it for the length of one request.
 
 export const LIMITS = { memories: 200, tasks: 200, timers: 50 }
 
@@ -37,7 +39,8 @@ const save = (storage, key, value) => {
   }
 }
 export const saveState = (storage, state) => save(storage, STATE_KEY, state)
-export const saveChat = (storage, messages) => save(storage, CHAT_KEY, messages.slice(-60))
+// Photos would soon fill the browser's few megabytes, so only their notes are kept.
+export const saveChat = (storage, messages) => save(storage, CHAT_KEY, dropPhotos(messages.slice(-60), 0))
 
 const newId = () => Math.random().toString(36).slice(2, 8)
 
