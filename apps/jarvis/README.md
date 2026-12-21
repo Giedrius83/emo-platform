@@ -28,8 +28,8 @@ npm test
 ## Deploy
 
 The Vercel project uses `apps/jarvis` as its root directory. No keys are needed there:
-the function signs in to AI Gateway with the project's own identity. The team needs
-AI Gateway credits or a payment card.
+the function signs in to AI Gateway with the project's own identity. The default
+model runs on AI Gateway's free tier; the Claude models in Settings need paid credits.
 
 **Keep Vercel Authentication on.** The app has no login of its own. Vercel's default
 covers `*.vercel.app` addresses but not custom domains, so add a login before

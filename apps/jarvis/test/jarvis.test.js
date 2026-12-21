@@ -130,6 +130,8 @@ test('the endpoint rejects bad, oversized and cross-site requests', async () => 
 
 test('errors are explained without internals', () => {
   assert.match(explainError({ statusCode: 402, message: 'x' }), /credits/)
+  const freeTier = 'Free tier users do not have access to this model. Buy AI Gateway Credit at ...'
+  assert.match(explainError({ statusCode: 403, message: freeTier }), /Switch to the free model/)
   assert.doesNotMatch(explainError(new Error('secret-host')), /secret-host/)
 })
 

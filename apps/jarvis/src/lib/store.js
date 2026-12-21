@@ -3,7 +3,7 @@
 
 export const LIMITS = { memories: 200, tasks: 200, timers: 50 }
 
-export const DEFAULT_SETTINGS = { model: 'smart', language: '', speak: 'voice', alwaysListen: false }
+export const DEFAULT_SETTINGS = { model: 'free', language: '', speak: 'voice', alwaysListen: false }
 
 export const emptyState = () => ({ memories: [], tasks: [], timers: [], settings: { ...DEFAULT_SETTINGS } })
 

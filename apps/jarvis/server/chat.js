@@ -12,6 +12,8 @@ import { getWeather } from './weather.js'
 
 /** The only models the browser may ask for. */
 export const MODELS = {
+  // Works on AI Gateway's free tier. The Claude models need paid credits.
+  free: 'openai/gpt-5.4-nano',
   smart: 'anthropic/claude-sonnet-5.6',
   fast: 'anthropic/claude-haiku-5.5',
 }
@@ -36,7 +38,7 @@ const contextSchema = z.object({
 
 const bodySchema = z.object({
   messages: z.array(z.any()).min(1).max(1000),
-  model: z.enum(['smart', 'fast']).default('smart'),
+  model: z.enum(Object.keys(MODELS)).default('free'),
   context: contextSchema,
 })
 
@@ -116,8 +118,8 @@ export const tools = {
 export function explainError(error) {
   console.error('[jarvis]', error)
   const status = error?.statusCode ?? error?.lastError?.statusCode ?? error?.cause?.statusCode
-  if (status === 402 || (status === 403 && /credit card|billing|credits/i.test(String(error?.message))))
-    return 'Vercel AI Gateway needs credits or a payment card before it will answer. Add one under AI Gateway in your Vercel dashboard.'
+  if (status === 402 || (status === 403 && /credit|billing|free tier/i.test(String(error?.message))))
+    return 'This needs paid AI Gateway credits. Switch to the free model in Settings, or add credits under AI Gateway in your Vercel dashboard.'
   if (status === 401 || status === 403)
     return 'Vercel AI Gateway refused the request. Check that AI Gateway is enabled for this team.'
   if (status === 429) return 'Too many requests right now. Wait a moment and try again.'

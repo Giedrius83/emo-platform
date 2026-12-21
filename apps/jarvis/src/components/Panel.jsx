@@ -108,8 +108,9 @@ function Settings({ settings, language, onChange }) {
       <label className="field">
         Model
         <select value={settings.model} onChange={(e) => onChange({ model: e.target.value })}>
-          <option value="smart">Smarter</option>
-          <option value="fast">Faster and cheaper</option>
+          <option value="free">Free (GPT-5.4 nano)</option>
+          <option value="fast">Fast (Claude Haiku, needs credits)</option>
+          <option value="smart">Smartest (Claude Sonnet, needs credits)</option>
         </select>
       </label>
       <p className="hint">
