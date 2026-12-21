@@ -31,9 +31,9 @@ The Vercel project uses `apps/jarvis` as its root directory. No keys are needed 
 the function signs in to AI Gateway with the project's own identity. The default
 model runs on AI Gateway's free tier; the Claude models in Settings need paid credits.
 
-**Keep Vercel Authentication on.** The app has no login of its own. Vercel's default
-covers `*.vercel.app` addresses but not custom domains, so add a login before
-attaching one, or anyone can spend your credits.
+**Keep Vercel Authentication on "All Deployments".** The app has no login of its own,
+and Vercel's default setting leaves the project's public production address open.
+Anyone who reached it could use up the AI allowance.
 
 ## Limits
 
